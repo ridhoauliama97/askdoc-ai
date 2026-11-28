@@ -1,5 +1,8 @@
 import 'server-only';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { TextUIPart } from 'ai';
+import type { Database } from '@/lib/database.types';
+import { AppError, INTERNAL_ERROR_MESSAGE } from '@/lib/errors';
 import type { RagSource, RagUIMessage } from '@/lib/types';
 
 /**
@@ -49,4 +52,37 @@ export function extractResponseText(parts: RagUIMessage['parts']): string {
     .filter((part): part is TextUIPart => part.type === 'text')
     .map((part) => part.text)
     .join('');
+}
+
+/**
+ * Fetches the chat history for a document owned by the session, oldest
+ * first. The session_id filter is defense in depth: messages are only ever
+ * readable by the session that owns both the document and the rows. The
+ * sources jsonb was written by this server, so it is trusted as `RagSource[]`.
+ */
+export async function getMessagesForDocument(
+  supabase: SupabaseClient<Database>,
+  documentId: string,
+  sessionId: string,
+): Promise<RagUIMessage[]> {
+  const { data, error } = await supabase
+    .from('rag_messages')
+    .select('id, role, content, sources, created_at')
+    .eq('document_id', documentId)
+    .eq('session_id', sessionId)
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    throw new AppError('INTERNAL_ERROR', 500, INTERNAL_ERROR_MESSAGE);
+  }
+
+  return toUIMessages(
+    (data ?? []).map((row) => ({
+      id: row.id,
+      role: row.role as MessageRow['role'],
+      content: row.content,
+      sources: (row.sources ?? []) as RagSource[],
+      created_at: row.created_at,
+    })),
+  );
 }

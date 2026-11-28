@@ -1,0 +1,617 @@
+// @vitest-environment node
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { createGoogle } from '@ai-sdk/google';
+import { streamText, toUIMessageStream } from 'ai';
+import { NextRequest } from 'next/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { POST } from '@/app/api/chat/route';
+import { SYSTEM_PROMPT } from '@/lib/chat';
+import type { Database } from '@/lib/database.types';
+import { AppError } from '@/lib/errors';
+import { enforceGlobalQuota, enforceRateLimit } from '@/lib/rate-limit';
+import { retrieveChunks } from '@/lib/retrieval';
+import { readSessionId } from '@/lib/session';
+import { getServiceClient } from '@/lib/supabase/server';
+import type { DocumentRow, RagSource } from '@/lib/types';
+
+vi.mock('ai', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ai')>();
+
+  return {
+    ...actual,
+    streamText: vi.fn(),
+    toUIMessageStream: vi.fn(),
+  };
+});
+
+vi.mock('@ai-sdk/google', () => ({
+  createGoogle: vi.fn(() => {
+    const model = { name: 'test-chat-model' };
+
+    return vi.fn(() => model);
+  }),
+}));
+
+vi.mock('@/lib/supabase/server', () => ({
+  getServiceClient: vi.fn(),
+}));
+
+vi.mock('@/lib/env', () => ({
+  getEnv: () => ({
+    MATCH_COUNT: 5,
+    MATCH_THRESHOLD: 0.35,
+    CHAT_HISTORY_MESSAGES: 6,
+    GLOBAL_DAILY_CHATS: 300,
+    RATE_LIMIT_SALT: 'test-salt',
+    GEMINI_API_KEY: 'test-api-key',
+    GEMINI_CHAT_MODEL: 'gemini-3.5-flash-lite',
+  }),
+}));
+
+vi.mock('@/lib/rate-limit', () => ({
+  getClientIp: vi.fn(() => '203.0.113.9'),
+  hashIp: vi.fn(() => 'ip-hash'),
+  enforceRateLimit: vi.fn(),
+  enforceGlobalQuota: vi.fn(),
+}));
+
+vi.mock('@/lib/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/session')>();
+
+  return {
+    ...actual,
+    readSessionId: vi.fn(),
+  };
+});
+
+vi.mock('@/lib/retrieval', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/retrieval')>();
+
+  return {
+    ...actual,
+    retrieveChunks: vi.fn(),
+  };
+});
+
+const SESSION_ID = '2f1c9b6e-3a4d-4f5e-8a7b-1c2d3e4f5a6b';
+const DOCUMENT_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const ANSWER_TEXT = 'Lima hari kerja [Halaman 4].';
+const NOT_FOUND_ANSWER =
+  'Maaf, informasi itu tidak ditemukan dalam dokumen ini.';
+const QUESTION = 'Berapa hari cuti menikah?';
+
+const CHUNKS = [
+  {
+    chunkId: 41,
+    page: 4,
+    content: 'Pasal 4: cuti menikah diberikan lima hari kerja.',
+    similarity: 0.81,
+  },
+];
+
+const LONG_CONTENT = 'a'.repeat(310) + 'AKHIR';
+const LONG_CHUNK = {
+  chunkId: 42,
+  page: 5,
+  content: LONG_CONTENT,
+  similarity: 0.9,
+};
+
+type QueryResult = {
+  data?: unknown;
+  error?: { message: string } | null;
+  count?: number | null;
+};
+
+type QueryBuilder = {
+  select: ReturnType<typeof vi.fn>;
+  eq: ReturnType<typeof vi.fn>;
+  neq: ReturnType<typeof vi.fn>;
+  gt: ReturnType<typeof vi.fn>;
+  not: ReturnType<typeof vi.fn>;
+  order: ReturnType<typeof vi.fn>;
+  insert: ReturnType<typeof vi.fn>;
+  maybeSingle: ReturnType<typeof vi.fn>;
+  then: ReturnType<typeof vi.fn>;
+};
+
+function queryBuilder(result: QueryResult): QueryBuilder {
+  const builder = {} as QueryBuilder;
+
+  for (const method of ['select', 'eq', 'neq', 'gt', 'not', 'order'] as const) {
+    builder[method] = vi.fn(() => builder);
+  }
+
+  builder.insert = vi.fn(() => Promise.resolve(result));
+  builder.maybeSingle = vi.fn(() => Promise.resolve(result));
+  builder.then = vi.fn(
+    (
+      onFulfilled?: (value: QueryResult) => unknown,
+      onRejected?: (reason: unknown) => unknown,
+    ) => Promise.resolve(result).then(onFulfilled, onRejected),
+  );
+
+  return builder;
+}
+
+function createSupabaseMock(results: QueryResult[]) {
+  const questions: QueryBuilder[] = [];
+  const queue = [...results];
+  const from = vi.fn(() => {
+    const builder = queryBuilder(queue.shift() ?? { data: null, error: null });
+    questions.push(builder);
+    return builder;
+  });
+
+  return {
+    client: { from } as unknown as SupabaseClient<Database>,
+    from,
+    questions,
+  };
+}
+
+function documentRow(overrides: Partial<DocumentRow> = {}): DocumentRow {
+  return {
+    id: DOCUMENT_ID,
+    session_id: SESSION_ID,
+    file_name: 'Peraturan Perusahaan.pdf',
+    file_size: 1_024,
+    page_count: 12,
+    chunk_count: 42,
+    status: 'ready',
+    error_code: null,
+    error_message: null,
+    storage_path: `${SESSION_ID}/${DOCUMENT_ID}.pdf`,
+    ingest_lock_until: null,
+    created_at: '2026-11-22T11:00:00Z',
+    updated_at: '2026-11-22T11:00:00Z',
+    expires_at: '2026-11-23T11:00:00Z',
+    ...overrides,
+  };
+}
+
+function chatRequest(body: Record<string, unknown> = {}) {
+  return new NextRequest('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      documentId: DOCUMENT_ID,
+      messages: [
+        {
+          id: 'm1',
+          role: 'user',
+          parts: [{ type: 'text', text: QUESTION }],
+        },
+      ],
+      ...body,
+    }),
+  });
+}
+
+function chunkStream(chunks: unknown[]) {
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(chunk);
+      }
+      controller.close();
+    },
+  });
+}
+
+function modelChunks(): unknown[] {
+  return [
+    { type: 'text-start', id: 't1' },
+    { type: 'text-delta', id: 't1', delta: ANSWER_TEXT },
+    { type: 'text-end', id: 't1' },
+    { type: 'finish', finishReason: 'stop' },
+  ];
+}
+
+type SseChunk = { type: string } & Record<string, unknown>;
+
+async function readSseChunks(response: Response): Promise<SseChunk[]> {
+  const body = await response.text();
+
+  return body
+    .split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .map((line) => line.slice('data: '.length))
+    .filter((payload) => payload !== '[DONE]')
+    .map((payload) => JSON.parse(payload) as SseChunk);
+}
+
+function insertedRows(supabase: ReturnType<typeof createSupabaseMock>) {
+  const insert = supabase.questions[1]?.insert;
+
+  return insert?.mock.calls[0]?.[0] as Array<{
+    id: string;
+    document_id: string;
+    session_id: string;
+    role: string;
+    content: string;
+    sources: RagSource[];
+  }>;
+}
+
+beforeEach(() => {
+  vi.mocked(getServiceClient).mockReset();
+  vi.mocked(readSessionId).mockReset();
+  vi.mocked(enforceRateLimit).mockReset().mockResolvedValue(undefined);
+  vi.mocked(enforceGlobalQuota).mockReset().mockResolvedValue(undefined);
+  vi.mocked(retrieveChunks).mockReset().mockResolvedValue(CHUNKS);
+  vi.mocked(streamText).mockReset().mockReturnValue({
+    stream: new ReadableStream(),
+  } as never);
+  vi.mocked(toUIMessageStream)
+    .mockReset()
+    .mockReturnValue(chunkStream(modelChunks()) as never);
+  vi.mocked(createGoogle).mockClear();
+});
+
+describe('POST /api/chat', () => {
+  it('streams a data-sources part before the text stream and persists both messages', async () => {
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await POST(chatRequest());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/event-stream');
+
+    const chunks = await readSseChunks(response);
+    const startIndex = chunks.findIndex((chunk) => chunk.type === 'start');
+    const sourcesIndex = chunks.findIndex(
+      (chunk) => chunk.type === 'data-sources',
+    );
+    const textStartIndex = chunks.findIndex(
+      (chunk) => chunk.type === 'text-start',
+    );
+
+    expect(startIndex).toBeGreaterThanOrEqual(0);
+    expect(sourcesIndex).toBeGreaterThan(startIndex);
+    expect(textStartIndex).toBeGreaterThan(sourcesIndex);
+    expect(chunks[sourcesIndex]).toEqual({
+      type: 'data-sources',
+      id: 'sources',
+      data: [
+        {
+          chunkId: 41,
+          page: 4,
+          excerpt: 'Pasal 4: cuti menikah diberikan lima hari kerja.',
+          similarity: 0.81,
+        },
+      ],
+    });
+
+    const text = chunks
+      .filter((chunk) => chunk.type === 'text-delta')
+      .map((chunk) => chunk.delta as string)
+      .join('');
+    expect(text).toBe(ANSWER_TEXT);
+
+    const rows = insertedRows(supabase);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      document_id: DOCUMENT_ID,
+      session_id: SESSION_ID,
+      role: 'user',
+      content: QUESTION,
+      sources: [],
+    });
+    expect(rows[1]).toMatchObject({
+      document_id: DOCUMENT_ID,
+      session_id: SESSION_ID,
+      role: 'assistant',
+      content: ANSWER_TEXT,
+      sources: [
+        {
+          chunkId: 41,
+          page: 4,
+          excerpt: 'Pasal 4: cuti menikah diberikan lima hari kerja.',
+          similarity: 0.81,
+        },
+      ],
+    });
+    expect(rows[0].id).toMatch(UUID_PATTERN);
+    expect(rows[1].id).toMatch(UUID_PATTERN);
+    expect(rows[0].id).not.toBe(rows[1].id);
+  });
+
+  it('calls streamText with the grounded instructions and full chunk content', async () => {
+    vi.mocked(retrieveChunks).mockResolvedValue([LONG_CHUNK]);
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    await POST(chatRequest()).then((response) => response.text());
+
+    expect(retrieveChunks).toHaveBeenCalledWith(supabase.client, {
+      documentId: DOCUMENT_ID,
+      query: QUESTION,
+      matchCount: 5,
+      threshold: 0.35,
+    });
+    expect(streamText).toHaveBeenCalledTimes(1);
+
+    const [args] = vi.mocked(streamText).mock.calls[0];
+    expect(args.model).toEqual({ name: 'test-chat-model' });
+    expect(args.instructions).toBe(
+      SYSTEM_PROMPT +
+        '\n\n' +
+        '<document name="Peraturan Perusahaan.pdf">\n' +
+        `<page n="5">${LONG_CONTENT}</page>\n` +
+        '</document>',
+    );
+    expect(args.messages).toEqual([{ role: 'user', content: QUESTION }]);
+    expect(args.temperature).toBe(0.2);
+    expect(args.maxOutputTokens).toBe(1024);
+    expect(args.maxRetries).toBe(3);
+    expect(args.providerOptions).toEqual({
+      google: { thinkingConfig: { thinkingLevel: 'minimal' } },
+    });
+
+    expect(createGoogle).toHaveBeenCalledWith({ apiKey: 'test-api-key' });
+    const modelFactory = vi.mocked(createGoogle).mock.results[0]?.value as (
+      id: string,
+    ) => unknown;
+    expect(modelFactory).toBeTypeOf('function');
+  });
+
+  it('merges the model stream without a duplicate start or reasoning parts', async () => {
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    await POST(chatRequest()).then((response) => response.text());
+
+    expect(toUIMessageStream).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(toUIMessageStream).mock.calls[0][0]).toMatchObject({
+      sendStart: false,
+      sendReasoning: false,
+    });
+    expect(vi.mocked(toUIMessageStream).mock.calls[0][0].stream).toBe(
+      vi.mocked(streamText).mock.results[0].value.stream,
+    );
+  });
+
+  it('streams the canned answer without calling the model when retrieval is empty', async () => {
+    vi.mocked(retrieveChunks).mockResolvedValue([]);
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await POST(chatRequest());
+    const chunks = await readSseChunks(response);
+
+    expect(streamText).not.toHaveBeenCalled();
+    expect(toUIMessageStream).not.toHaveBeenCalled();
+    expect(chunks.some((chunk) => chunk.type === 'data-sources')).toBe(false);
+
+    const text = chunks
+      .filter((chunk) => chunk.type === 'text-delta')
+      .map((chunk) => chunk.delta as string)
+      .join('');
+    expect(text).toBe(NOT_FOUND_ANSWER);
+
+    const rows = insertedRows(supabase);
+    expect(rows[1]).toMatchObject({
+      role: 'assistant',
+      content: NOT_FOUND_ANSWER,
+      sources: [],
+    });
+  });
+
+  it('persists nothing when the model stream fails', async () => {
+    vi.mocked(toUIMessageStream).mockReturnValueOnce(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error('model stream failed'));
+        },
+      }) as never,
+    );
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await POST(chatRequest());
+    const chunks = await readSseChunks(response);
+
+    expect(chunks.some((chunk) => chunk.type === 'error')).toBe(true);
+    expect(supabase.from).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces the per-IP chat rate limit and the global daily chat quota', async () => {
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    await POST(chatRequest()).then((response) => response.text());
+
+    expect(enforceRateLimit).toHaveBeenCalledWith(
+      supabase.client,
+      'chat:ip-hash',
+      12,
+      60,
+    );
+    expect(enforceGlobalQuota).toHaveBeenCalledWith(
+      supabase.client,
+      'chat',
+      300,
+    );
+  });
+
+  it('returns 429 RATE_LIMITED when the per-IP limit is exhausted', async () => {
+    const supabase = createSupabaseMock([]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+    vi.mocked(enforceRateLimit).mockRejectedValue(
+      new AppError(
+        'RATE_LIMITED',
+        429,
+        'Terlalu banyak permintaan. Coba lagi dalam 30 detik.',
+        30,
+      ),
+    );
+
+    const response = await POST(chatRequest());
+
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'RATE_LIMITED', retryAfter: 30 },
+    });
+    expect(supabase.from).not.toHaveBeenCalled();
+    expect(retrieveChunks).not.toHaveBeenCalled();
+  });
+
+  it('returns 429 GLOBAL_LIMIT_REACHED when the daily quota is exhausted', async () => {
+    const supabase = createSupabaseMock([]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+    vi.mocked(enforceGlobalQuota).mockRejectedValue(
+      new AppError(
+        'GLOBAL_LIMIT_REACHED',
+        429,
+        'Kuota demo hari ini sudah habis. Silakan kembali besok ya.',
+        3_600,
+      ),
+    );
+
+    const response = await POST(chatRequest());
+
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'GLOBAL_LIMIT_REACHED', retryAfter: 3_600 },
+    });
+    expect(supabase.from).not.toHaveBeenCalled();
+    expect(retrieveChunks).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when there is no session cookie before touching rate limits', async () => {
+    vi.mocked(readSessionId).mockReturnValue(null);
+
+    const response = await POST(chatRequest());
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'NOT_FOUND', message: 'Dokumen tidak ditemukan.' },
+    });
+    expect(getServiceClient).not.toHaveBeenCalled();
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(enforceGlobalQuota).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a missing or foreign document', async () => {
+    const supabase = createSupabaseMock([
+      { data: null, error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await POST(chatRequest());
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'NOT_FOUND' },
+    });
+    expect(supabase.from).toHaveBeenCalledTimes(2);
+    expect(supabase.questions[1].gt).not.toHaveBeenCalled();
+    expect(retrieveChunks).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
+
+  it('returns 410 DOC_EXPIRED for an expired document owned by the session', async () => {
+    const supabase = createSupabaseMock([
+      { data: null, error: null },
+      {
+        data: documentRow({ expires_at: '2026-11-22T11:59:59Z' }),
+        error: null,
+      },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await POST(chatRequest());
+
+    expect(response.status).toBe(410);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'DOC_EXPIRED', message: 'Dokumen sudah kedaluwarsa dan dihapus.' },
+    });
+    expect(retrieveChunks).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 DOC_NOT_READY when the document is not ready', async () => {
+    const supabase = createSupabaseMock([
+      { data: documentRow({ status: 'embedding' }), error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await POST(chatRequest());
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'DOC_NOT_READY', message: 'Dokumen masih diproses.' },
+    });
+    expect(retrieveChunks).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
+
+  it('rejects a cross-origin request before touching the database', async () => {
+    const request = new NextRequest('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ documentId: DOCUMENT_ID, messages: [] }),
+    });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'FORBIDDEN' },
+    });
+    expect(getServiceClient).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid body with VALIDATION_ERROR', async () => {
+    const request = new NextRequest('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ documentId: 'not-a-uuid', messages: [] }),
+    });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
+    expect(getServiceClient).not.toHaveBeenCalled();
+  });
+});
