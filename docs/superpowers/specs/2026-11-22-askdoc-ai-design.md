@@ -53,7 +53,7 @@ Aplikasi ini adalah demo portofolio **single-user tanpa login**. Setiap pengunju
 ## 4. Stack dan Keputusan yang Sudah Diambil
 
 | Lapisan | Pilihan |
-|---|---|
+| --- | --- |
 | Framework | Next.js App Router + TypeScript |
 | UI | Tailwind CSS + shadcn/ui + lucide-react |
 | Streaming | Vercel AI SDK (`ai`, `@ai-sdk/google`) |
@@ -67,7 +67,7 @@ Aplikasi ini adalah demo portofolio **single-user tanpa login**. Setiap pengunju
 | Deploy | Vercel + Supabase |
 
 | Keputusan | Pilihan |
-|---|---|
+| --- | --- |
 | Alur ingestion | Upload langsung + ingestion dua fase + chat per dokumen (opsi A) |
 | Upload | Signed upload URL ke Supabase Storage, bukan lewat API route |
 | Session | Cookie httpOnly berisi UUID acak; tabel `rag_sessions` |
@@ -216,7 +216,7 @@ Semua tabel baru memakai prefix `rag_` dan RLS aktif tanpa policy publik. Servic
 ### 7.1 `rag_sessions`
 
 | Kolom | Tipe | Catatan |
-|---|---|---|
+| --- | --- | --- |
 | `id` | `uuid` PK | UUID acak dari server |
 | `created_at` | `timestamptz` | default `now()` |
 | `last_seen_at` | `timestamptz` | diperbarui saat dipakai |
@@ -226,7 +226,7 @@ Cookie `askdoc_sid` berisi UUID ini: `httpOnly: true`, `Secure: true` di product
 ### 7.2 `rag_documents`
 
 | Kolom | Tipe | Catatan |
-|---|---|---|
+| --- | --- | --- |
 | `id` | `uuid` PK | |
 | `session_id` | `uuid` FK `rag_sessions` | `on delete cascade` |
 | `file_name` | `text` | nama asli untuk tampilan |
@@ -247,7 +247,7 @@ Index: `(session_id, created_at desc)`, `(expires_at)`, `(status)`.
 ### 7.3 `rag_chunks`
 
 | Kolom | Tipe | Catatan |
-|---|---|---|
+| --- | --- | --- |
 | `id` | `bigint` identity PK | |
 | `document_id` | `uuid` FK `rag_documents` | `on delete cascade` |
 | `page_number` | `int` | 1-based |
@@ -259,6 +259,7 @@ Index: `(session_id, created_at desc)`, `(expires_at)`, `(status)`.
 Constraint: unique `(document_id, chunk_index)`.
 
 Index:
+
 - `(document_id, page_number)`
 - partial `(document_id) where embedding is null` untuk resumability
 - HNSW `(embedding vector_cosine_ops)` untuk pencarian cosine
@@ -268,7 +269,7 @@ HNSW hanya mengindeks baris yang sudah punya embedding. RPC retrieval memakai `h
 ### 7.4 `rag_messages`
 
 | Kolom | Tipe | Catatan |
-|---|---|---|
+| --- | --- | --- |
 | `id` | `uuid` PK | |
 | `document_id` | `uuid` FK `rag_documents` | `on delete cascade` |
 | `session_id` | `uuid` FK `rag_sessions` | defense in depth |
@@ -282,7 +283,7 @@ Index: `(document_id, created_at)`.
 ### 7.5 `rag_rate_limits`
 
 | Kolom | Tipe | Catatan |
-|---|---|---|
+| --- | --- | --- |
 | `key` | `text` PK | `{route}:{sha256(ip + salt)}` |
 | `window_start` | `timestamptz` | |
 | `count` | `int` | |
@@ -319,7 +320,7 @@ Semua request/response divalidasi Zod. Error memakai bentuk konsisten:
 ```
 
 | Method | Path | Fungsi | Rate limit |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `GET` | `/api/documents` | Daftar dokumen aktif session + progress | - |
 | `POST` | `/api/documents` | Buat dokumen + signed upload URL | 10 / 10 menit / IP |
 | `POST` | `/api/documents/:id/upload-url` | Terbitkan ulang signed upload URL untuk upload yang gagal | 10 / 10 menit / IP |
@@ -343,7 +344,7 @@ Validasi tambahan:
 ### Kode error UI
 
 | Kode | HTTP | Pesan UI |
-|---|---|---|
+| --- | --- | --- |
 | `FILE_TOO_LARGE` | 400 | Ukuran file melebihi 15 MB. |
 | `PDF_TOO_MANY_PAGES` | 422 | PDF memiliki lebih dari 100 halaman. |
 | `PDF_TOO_MANY_CHUNKS` | 422 | Dokumen menghasilkan lebih dari 300 chunk. Pecah PDF menjadi beberapa file. |
@@ -409,7 +410,7 @@ Detail:
 Contoh daftar uji awal:
 
 | # | Pertanyaan | Halaman yang diharapkan |
-|---|---|---|
+| --- | --- | --- |
 | 1 | Berapa hari cuti menikah? | 4 |
 | 2 | Berapa hari cuti tahunan? | 3 |
 | 3 | Kapan cuti tahunan boleh diambil? | 3 |
@@ -497,7 +498,7 @@ CRON_SECRET=
 Konstanta server (bisa di-override env, divalidasi Zod):
 
 | Konstanta | Default |
-|---|---|
+| --- | --- |
 | `DOC_TTL_HOURS` | 24 |
 | `MAX_PDF_BYTES` | 15 MB |
 | `MAX_PDF_PAGES` | 100 |
@@ -660,7 +661,7 @@ Domain, analytics, dan deploy otomatis tidak termasuk fase 1.
 ## 19. Pendekatan yang Dipertimbangkan
 
 | Pendekatan | Trade-off | Keputusan |
-|---|---|---|
+| --- | --- | --- |
 | Upload lewat API route | Sederhana, tetapi kena batas body 4,5 MB Vercel; PDF 80 halaman bisa gagal | Ditolak |
 | Upload langsung ke Storage via signed URL | Melewati batas Vercel, bucket tetap privat; butuh dua langkah di client | Dipilih |
 | Ingestion satu request | Paling sedikit kode; rawan timeout dan tidak ada progres | Ditolak |
