@@ -178,7 +178,11 @@ export function AppShell() {
           />
         </aside>
 
-        <ChatPanel document={selectedDocument} />
+        <ChatPanel
+          documentId={selectedDocument?.id ?? null}
+          fileName={selectedDocument?.fileName ?? null}
+          status={selectedDocument?.status ?? 'awaiting_upload'}
+        />
       </div>
     </div>
   );
