@@ -1,0 +1,16 @@
+[
+  { "question": "Berapa hari cuti menikah?", "expectedPage": 4 },
+  { "question": "Berapa hari cuti tahunan?", "expectedPage": 3 },
+  { "question": "Kapan cuti tahunan boleh diambil?", "expectedPage": 3 },
+  { "question": "Berapa lama cuti melahirkan?", "expectedPage": 5 },
+  { "question": "Apakah cuti menikah dibayar penuh?", "expectedPage": 4 },
+  { "question": "Berapa hari izin sakit tanpa surat dokter?", "expectedPage": 6 },
+  { "question": "Jam kerja kantor mulai pukul berapa?", "expectedPage": 2 },
+  { "question": "Berapa lama notice period resign?", "expectedPage": 8 },
+  { "question": "Apakah perusahaan menyediakan mobil dinas?", "expectedPage": null },
+  { "question": "Berapa anggaran pelatihan AI tahun ini?", "expectedPage": null },
+  { "question": "Apakah karyawan mendapat asuransi gigi?", "expectedPage": null },
+  { "question": "Berapa tunjangan transportasi bulanan?", "expectedPage": null },
+  { "question": "Apakah perusahaan menerapkan kerja remote?", "expectedPage": null },
+  { "question": "Berapa kuota cuti sakit tahunan?", "expectedPage": null }
+]

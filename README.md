@@ -18,6 +18,19 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
+## Kalibrasi Threshold Retrieval
+
+`MATCH_THRESHOLD` (default `0.35`) dikalibrasi dengan data, bukan ditebak:
+
+1. Upload fixture `scripts/fixtures/peraturan-perusahaan.pdf` (dokumen fiktif, 12 halaman) lewat UI, tunggu status "Siap ditanya", salin document id-nya.
+2. Jalankan:
+   ```bash
+   pnpm calibrate --document-id <uuid>
+   ```
+3. Script mencetak tabel per threshold (hit@5, MRR, false positive) dan rekomendasi satu baris. Script hanya membaca `.env.local` dan tidak pernah menulis env; salin nilai rekomendasi ke `MATCH_THRESHOLD` secara manual.
+
+Nilai terkalibrasi saat ini: **belum ada** — kalibrasi live belum dijalankan terhadap proyek Supabase (env lokal belum tersedia), jadi default `0.35` tetap berlaku.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:
