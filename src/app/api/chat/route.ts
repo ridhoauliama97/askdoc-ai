@@ -7,6 +7,7 @@ import {
   type ToolSet,
 } from 'ai';
 import type { NextRequest } from 'next/server';
+import { createCitationTransform, sanitizeCitations } from '@/lib/citations';
 import {
   CHAT_LIMIT,
   CHAT_WINDOW_SECONDS,
@@ -116,6 +117,10 @@ export async function POST(request: NextRequest) {
     });
 
     const sources = toRagSources(chunks);
+    // Citation markers may only name pages from the retrieval result
+    // (design §6.3, §9); everything else is dropped before streaming and
+    // before persistence.
+    const allowedPages = new Set(chunks.map((chunk) => chunk.page));
     const userText = getLastUserText(input.messages);
     const model = createGoogle({ apiKey: env.GEMINI_API_KEY })(
       env.GEMINI_CHAT_MODEL,
@@ -160,7 +165,7 @@ export async function POST(request: NextRequest) {
         writer.write({ type: 'data-sources', id: 'sources', data: sources });
         writer.merge(
           toUIMessageStream<ToolSet, RagUIMessage>({
-            stream: result.stream,
+            stream: result.stream.pipeThrough(createCitationTransform(allowedPages)),
             sendStart: false,
             sendReasoning: false,
           }),
@@ -176,7 +181,12 @@ export async function POST(request: NextRequest) {
           return;
         }
 
-        const assistantText = extractResponseText(responseMessage.parts);
+        // Safety net: re-run sanitization on the final text so the persisted
+        // message matches what was streamed and contains no invalid markers.
+        const assistantText = sanitizeCitations(
+          extractResponseText(responseMessage.parts),
+          allowedPages,
+        );
         const sourcesPart = responseMessage.parts.find(
           (part) => part.type === 'data-sources',
         );

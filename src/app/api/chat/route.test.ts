@@ -224,6 +224,49 @@ async function readSseChunks(response: Response): Promise<SseChunk[]> {
     .map((payload) => JSON.parse(payload) as SseChunk);
 }
 
+function pageChunks(pages: number[]) {
+  return pages.map((page, index) => ({
+    chunkId: 100 + index,
+    page,
+    content: `Konten halaman ${page}.`,
+    similarity: 0.9,
+  }));
+}
+
+function modelTextStreamParts(deltas: string[]): unknown[] {
+  return [
+    { type: 'text-start', id: 't1' },
+    ...deltas.map((text) => ({ type: 'text-delta', id: 't1', text })),
+    { type: 'text-end', id: 't1' },
+    { type: 'finish', finishReason: 'stop' },
+  ];
+}
+
+/** Runs POST with the real `toUIMessageStream` and a scripted model stream. */
+async function runWithModelDeltas(deltas: string[], pages: number[]) {
+  vi.mocked(retrieveChunks).mockResolvedValue(pageChunks(pages));
+  const actual = await vi.importActual<typeof import('ai')>('ai');
+  vi.mocked(toUIMessageStream).mockImplementation(actual.toUIMessageStream);
+  vi.mocked(streamText).mockReturnValue({
+    stream: chunkStream(modelTextStreamParts(deltas)),
+  } as never);
+  const supabase = createSupabaseMock([
+    { data: documentRow(), error: null },
+    { data: null, error: null },
+  ]);
+  vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+  vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+  const response = await POST(chatRequest());
+  const sse = await readSseChunks(response);
+  const streamedText = sse
+    .filter((chunk) => chunk.type === 'text-delta')
+    .map((chunk) => chunk.delta as string)
+    .join('');
+
+  return { sse, streamedText, supabase };
+}
+
 function insertedRows(supabase: ReturnType<typeof createSupabaseMock>) {
   const insert = supabase.questions[1]?.insert;
 
@@ -383,8 +426,9 @@ describe('POST /api/chat', () => {
       sendStart: false,
       sendReasoning: false,
     });
-    expect(vi.mocked(toUIMessageStream).mock.calls[0][0].stream).toBe(
-      vi.mocked(streamText).mock.results[0].value.stream,
+    // The model stream is piped through the citation sanitizer before merging.
+    expect(vi.mocked(toUIMessageStream).mock.calls[0][0].stream).toBeInstanceOf(
+      ReadableStream,
     );
   });
 
@@ -678,5 +722,123 @@ describe('POST /api/chat', () => {
       error: { code: 'VALIDATION_ERROR' },
     });
     expect(getServiceClient).not.toHaveBeenCalled();
+  });
+
+  describe('citation sanitization', () => {
+    it('removes a stream delta marker for a page outside retrieval', async () => {
+      const { streamedText } = await runWithModelDeltas(
+        ['Jawaban lengkap [Halaman 99] selesai.'],
+        [14],
+      );
+
+      expect(streamedText).toBe('Jawaban lengkap  selesai.');
+      expect(streamedText).not.toContain('[Halaman 99]');
+    });
+
+    it('keeps a valid marker for a retrieved page', async () => {
+      const { streamedText } = await runWithModelDeltas(
+        ['Jawaban lengkap [Halaman 14] selesai.'],
+        [14],
+      );
+
+      expect(streamedText).toBe('Jawaban lengkap [Halaman 14] selesai.');
+    });
+
+    it('keeps [Halaman 4, 5] only when both pages are in retrieval', async () => {
+      const kept = await runWithModelDeltas(['Sumber [Halaman 4, 5].'], [4, 5]);
+      expect(kept.streamedText).toBe('Sumber [Halaman 4, 5].');
+
+      const dropped = await runWithModelDeltas(['Sumber [Halaman 4, 5].'], [4]);
+      expect(dropped.streamedText).toBe('Sumber .');
+      expect(dropped.streamedText).not.toContain('[Halaman');
+    });
+
+    it('removes [Halaman 4, 99] entirely', async () => {
+      const { streamedText } = await runWithModelDeltas(
+        ['Sumber [Halaman 4, 99].'],
+        [4, 5],
+      );
+
+      expect(streamedText).toBe('Sumber .');
+      expect(streamedText).not.toContain('[Halaman');
+    });
+
+    it('handles a marker split across deltas', async () => {
+      const { streamedText } = await runWithModelDeltas(
+        ['Jawaban [Hala', 'man 14] selesai.'],
+        [14],
+      );
+
+      expect(streamedText).toBe('Jawaban [Halaman 14] selesai.');
+    });
+
+    it('removes a split invalid marker across deltas', async () => {
+      const { streamedText } = await runWithModelDeltas(
+        ['Jawaban [Hala', 'man 99] selesai.'],
+        [14],
+      );
+
+      expect(streamedText).toBe('Jawaban  selesai.');
+      expect(streamedText).not.toContain('[Hala');
+    });
+
+    it('persists assistant text with no invalid markers, matching what was streamed', async () => {
+      const { streamedText, supabase } = await runWithModelDeltas(
+        ['Fakta [Halaman 4] dan [Halaman 99] serta [Halaman 4, 99].'],
+        [4],
+      );
+
+      const rows = insertedRows(supabase);
+      expect(rows[1].role).toBe('assistant');
+      expect(rows[1].content).toBe(streamedText);
+      expect(rows[1].content).toBe('Fakta [Halaman 4] dan  serta .');
+      expect(rows[1].content).not.toContain('[Halaman 99]');
+    });
+
+    it('emits data-sources with only retrieval pages', async () => {
+      const pages = [4, 5, 14];
+      const { sse } = await runWithModelDeltas(
+        ['Teks [Halaman 99] dan [Halaman 4].'],
+        pages,
+      );
+
+      const sourcesPart = sse.find((chunk) => chunk.type === 'data-sources');
+      expect(sourcesPart).toBeDefined();
+      const data = sourcesPart?.data as RagSource[];
+      expect(data.map((source) => source.page).sort()).toEqual([...pages].sort());
+      expect(data.every((source) => pages.includes(source.page))).toBe(true);
+    });
+
+    it('does not sanitize user messages', async () => {
+      vi.mocked(retrieveChunks).mockResolvedValue(pageChunks([4]));
+      const actual = await vi.importActual<typeof import('ai')>('ai');
+      vi.mocked(toUIMessageStream).mockImplementation(actual.toUIMessageStream);
+      vi.mocked(streamText).mockReturnValue({
+        stream: chunkStream(modelTextStreamParts(['Baik.'])),
+      } as never);
+      const supabase = createSupabaseMock([
+        { data: documentRow(), error: null },
+        { data: null, error: null },
+      ]);
+      vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+      vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+      const response = await POST(
+        chatRequest({
+          messages: [
+            {
+              id: 'm1',
+              role: 'user',
+              parts: [{ type: 'text', text: 'Cek [Halaman 99] ini.' }],
+            },
+          ],
+        }),
+      );
+      await response.text();
+
+      const rows = insertedRows(supabase);
+      expect(rows[0].role).toBe('user');
+      expect(rows[0].content).toBe('Cek [Halaman 99] ini.');
+    });
   });
 });
