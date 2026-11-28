@@ -5,11 +5,13 @@ import { ChatPanel } from './chat-panel';
 import { Composer } from './composer';
 
 // Avoid executing pdf.js in jsdom.
-vi.mock('@/components/pdf-viewer', () => ({
-  PdfViewer: ({ fileUrl, page }: { fileUrl: string; page: number }) => (
+vi.mock('@/components/pdf-viewer', () => {
+  const PdfViewerStub = ({ fileUrl, page }: { fileUrl: string; page: number }) => (
     <div data-testid="pdf-viewer" data-file-url={fileUrl} data-page={page} />
-  ),
-}));
+  );
+
+  return { PdfViewer: PdfViewerStub, default: PdfViewerStub };
+});
 
 const DOCUMENT_ID = '0b0f8f3a-2a6a-4e5a-9d2a-4f6c1c2a9b7e';
 const OTHER_DOCUMENT_ID = '7a4f0c1e-1111-4e5a-9d2a-4f6c1c2a9b7e';

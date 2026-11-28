@@ -10,10 +10,9 @@ import {
 } from '@/components/ui/dialog';
 
 // pdf.js must not run on the server; load the viewer client-only (§6.3 / §12).
-const PdfViewer = dynamic(
-  () => import('@/components/pdf-viewer').then((mod) => mod.PdfViewer),
-  { ssr: false },
-);
+const PdfViewer = dynamic(() => import('@/components/pdf-viewer'), {
+  ssr: false,
+});
 
 export type PdfPreviewDialogProps = {
   open: boolean;

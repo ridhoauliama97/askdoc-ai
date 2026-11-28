@@ -150,3 +150,5 @@ function PdfViewerInner({ fileUrl, page }: PdfViewerProps) {
     </div>
   );
 }
+
+export default PdfViewer;

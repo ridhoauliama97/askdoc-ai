@@ -3,11 +3,13 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 // The dynamic PdfViewer must not execute in jsdom for the dialog shell test.
-vi.mock('@/components/pdf-viewer', () => ({
-  PdfViewer: ({ fileUrl, page }: { fileUrl: string; page: number }) => (
+vi.mock('@/components/pdf-viewer', () => {
+  const PdfViewerStub = ({ fileUrl, page }: { fileUrl: string; page: number }) => (
     <div data-testid="pdf-viewer" data-file-url={fileUrl} data-page={page} />
-  ),
-}));
+  );
+
+  return { PdfViewer: PdfViewerStub, default: PdfViewerStub };
+});
 
 const dialogSource = readFileSync(
   `${process.cwd()}/src/components/pdf-preview-dialog.tsx`,
