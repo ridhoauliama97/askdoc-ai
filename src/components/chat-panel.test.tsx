@@ -4,6 +4,13 @@ import type { DocumentStatus, RagUIMessage } from '@/lib/types';
 import { ChatPanel } from './chat-panel';
 import { Composer } from './composer';
 
+// Avoid executing pdf.js in jsdom.
+vi.mock('@/components/pdf-viewer', () => ({
+  PdfViewer: ({ fileUrl, page }: { fileUrl: string; page: number }) => (
+    <div data-testid="pdf-viewer" data-file-url={fileUrl} data-page={page} />
+  ),
+}));
+
 const DOCUMENT_ID = '0b0f8f3a-2a6a-4e5a-9d2a-4f6c1c2a9b7e';
 const OTHER_DOCUMENT_ID = '7a4f0c1e-1111-4e5a-9d2a-4f6c1c2a9b7e';
 
@@ -346,5 +353,66 @@ describe('Composer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hentikan' }));
 
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ChatPanel PDF preview wiring', () => {
+  it('clicking a source chip fetches the file URL and opens the dialog at that page', async () => {
+    mockFetchRoutes({
+      historyByDocument: new Map([
+        [
+          DOCUMENT_ID,
+          [
+            assistantMessage('a1', [
+              {
+                type: 'data-sources',
+                id: 'sources',
+                data: [{ chunkId: 1, page: 4, excerpt: 'cuti', similarity: 0.9 }],
+              },
+              { type: 'text', text: 'Empat hari kerja [Halaman 4].' },
+            ]),
+          ],
+        ],
+      ]),
+    });
+
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+
+      if (url === `/api/documents/${DOCUMENT_ID}/file-url` && init?.method === 'POST') {
+        return Promise.resolve(jsonResponse({ url: 'https://storage.test/signed.pdf' }));
+      }
+
+      if (url === `/api/documents/${DOCUMENT_ID}/messages`) {
+        return Promise.resolve(
+          historyResponse([
+            assistantMessage('a1', [
+              {
+                type: 'data-sources',
+                id: 'sources',
+                data: [{ chunkId: 1, page: 4, excerpt: 'cuti', similarity: 0.9 }],
+              },
+              { type: 'text', text: 'Empat hari kerja [Halaman 4].' },
+            ]),
+          ]),
+        );
+      }
+
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    renderPanel();
+
+    const chip = await screen.findByRole('button', { name: 'Hal. 4' });
+    fireEvent.click(chip);
+
+    const viewer = await screen.findByTestId('pdf-viewer');
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/documents/${DOCUMENT_ID}/file-url`,
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(viewer).toHaveAttribute('data-page', '4');
+    expect(viewer).toHaveAttribute('data-file-url', 'https://storage.test/signed.pdf');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });

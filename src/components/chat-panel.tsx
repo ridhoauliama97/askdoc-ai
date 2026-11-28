@@ -1,11 +1,12 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
 import { FileText, MessageSquareText } from 'lucide-react';
 import { classifyChatError } from '@/lib/chat-errors';
 import { ChatMessage } from '@/components/chat-message';
+import { PdfPreviewDialog } from '@/components/pdf-preview-dialog';
 import { Composer } from '@/components/composer';
 import { EmptyState } from '@/components/empty-state';
 import { StatusBadge } from '@/components/status-badge';
@@ -193,6 +194,45 @@ function ChatView({
   const disabled = !ready || streaming;
   const chatError = error ? classifyChatError(error) : null;
 
+  const [pdfPreview, setPdfPreview] = useState<{
+    fileUrl: string | null;
+    page: number;
+  } | null>(null);
+
+  const openPage = useCallback(
+    async (page: number) => {
+      let fileUrl: string | null = null;
+
+      try {
+        const response = await fetch(
+          `/api/documents/${documentId}/file-url`,
+          {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+          },
+        );
+
+        if (response.ok) {
+          const data: unknown = await response.json();
+
+          if (
+            data &&
+            typeof data === 'object' &&
+            typeof (data as { url?: unknown }).url === 'string'
+          ) {
+            fileUrl = (data as { url: string }).url;
+          }
+        }
+      } catch {
+        fileUrl = null;
+      }
+
+      setPdfPreview({ fileUrl, page });
+    },
+    [documentId],
+  );
+
   function retryChat() {
     clearError();
     void regenerate();
@@ -230,7 +270,11 @@ function ChatView({
             />
           ) : (
             messages.map((message) => (
-              <ChatMessage key={message.id} message={message} />
+              <ChatMessage
+                key={message.id}
+                message={message}
+                onOpenPage={openPage}
+              />
             ))
           )}
         </div>
@@ -266,6 +310,18 @@ function ChatView({
           onStop={stop}
         />
       </div>
+
+      <PdfPreviewDialog
+        open={pdfPreview !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setPdfPreview(null);
+          }
+        }}
+        fileUrl={pdfPreview?.fileUrl ?? null}
+        page={pdfPreview?.page ?? 1}
+        title={fileName}
+      />
     </section>
   );
 }

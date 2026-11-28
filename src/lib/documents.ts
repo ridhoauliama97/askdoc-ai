@@ -13,6 +13,12 @@ export const STORAGE_BUCKET = 'rag-documents';
 export const SIGNED_UPLOAD_LIMIT = 10;
 export const SIGNED_UPLOAD_WINDOW_SECONDS = 600;
 
+export const FILE_URL_LIMIT = 30;
+export const FILE_URL_WINDOW_SECONDS = 60;
+
+/** Signed download URL lifetime in seconds (design §6.3 / §9). */
+export const SIGNED_DOWNLOAD_TTL_SECONDS = 300;
+
 export const AWAITING_UPLOAD_MAX_AGE_MS = 60 * 60 * 1_000;
 
 export type ActiveDocumentCandidate = Pick<
