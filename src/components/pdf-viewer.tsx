@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
 import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -16,9 +16,8 @@ export type PdfViewerProps = {
 
 function clampPage(page: number, numPages: number | null): number {
   const safe = Number.isFinite(page) ? Math.floor(page) : 1;
-  const min = 1;
-  const max = numPages && numPages > 0 ? numPages : safe;
-  return Math.min(Math.max(safe, min), max);
+  const max = numPages && numPages > 0 ? numPages : Number.POSITIVE_INFINITY;
+  return Math.min(Math.max(safe, 1), max);
 }
 
 /** Client-only pdf.js viewer; never rendered on the server. */
@@ -64,41 +63,49 @@ function PdfViewerInner({ fileUrl, page }: PdfViewerProps) {
             </a>
           </div>
         ) : (
-          <Document
-            file={fileUrl}
-            onLoadSuccess={({ numPages: total }) => {
-              setNumPages(total);
-              setCurrentPage((prev) => clampPage(prev, total));
-              setLoading(false);
-              setError(null);
-            }}
-            onLoadError={() => {
-              setError('Gagal memuat PDF.');
-              setLoading(false);
-            }}
-            onSourceError={() => {
-              setError('Gagal memuat PDF.');
-              setLoading(false);
-            }}
-            loading={
+          <Suspense
+            fallback={
               <p className="p-4 text-sm text-muted-foreground" role="status">
                 Memuat PDF…
               </p>
             }
-            error={null}
           >
-            <Page
-              pageNumber={currentPage}
-              renderTextLayer
-              renderAnnotationLayer
-              onRenderError={() => setError('Gagal menampilkan halaman.')}
+            <Document
+              file={fileUrl}
+              onLoadSuccess={({ numPages: total }) => {
+                setNumPages(total);
+                setCurrentPage((prev) => clampPage(prev, total));
+                setLoading(false);
+                setError(null);
+              }}
+              onLoadError={() => {
+                setError('Gagal memuat PDF.');
+                setLoading(false);
+              }}
+              onSourceError={() => {
+                setError('Gagal memuat PDF.');
+                setLoading(false);
+              }}
               loading={
                 <p className="p-4 text-sm text-muted-foreground" role="status">
-                  Memuat halaman…
+                  Memuat PDF…
                 </p>
               }
-            />
-          </Document>
+              error={null}
+            >
+              <Page
+                pageNumber={currentPage}
+                renderTextLayer
+                renderAnnotationLayer
+                onRenderError={() => setError('Gagal menampilkan halaman.')}
+                loading={
+                  <p className="p-4 text-sm text-muted-foreground" role="status">
+                    Memuat halaman…
+                  </p>
+                }
+              />
+            </Document>
+          </Suspense>
         )}
         {loading && !error ? (
           <span className="sr-only" role="status">
