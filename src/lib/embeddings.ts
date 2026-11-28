@@ -2,7 +2,11 @@ import 'server-only';
 import { createGoogle, type GoogleProvider } from '@ai-sdk/google';
 import { embed, embedMany } from 'ai';
 import { getEnv } from '@/lib/env';
-import { AppError, INTERNAL_ERROR_MESSAGE } from '@/lib/errors';
+import {
+  AI_RATE_LIMITED_MESSAGE,
+  AppError,
+  INTERNAL_ERROR_MESSAGE,
+} from '@/lib/errors';
 
 /**
  * gemini-embedding-001 returns 3072 dimensions by default and only
@@ -10,9 +14,6 @@ import { AppError, INTERNAL_ERROR_MESSAGE } from '@/lib/errors';
  * must be normalized here before it reaches Postgres.
  */
 export const EMBEDDING_DIMENSIONS = 768;
-
-export const AI_RATE_LIMITED_MESSAGE =
-  'Layanan AI sedang sibuk. Coba lagi sebentar lagi.';
 
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
 const MAX_ATTEMPTS = 4;

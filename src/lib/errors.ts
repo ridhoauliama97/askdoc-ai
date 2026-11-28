@@ -22,6 +22,9 @@ export type ErrorCode =
 
 export const INTERNAL_ERROR_MESSAGE = 'Terjadi kesalahan pada server.';
 
+export const AI_RATE_LIMITED_MESSAGE =
+  'Layanan AI sedang sibuk. Coba lagi sebentar lagi.';
+
 export class AppError extends Error {
   readonly code: ErrorCode;
   readonly status: number;

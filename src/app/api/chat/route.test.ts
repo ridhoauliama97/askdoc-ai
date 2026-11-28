@@ -436,11 +436,65 @@ describe('POST /api/chat', () => {
     const response = await POST(chatRequest());
     const chunks = await readSseChunks(response);
 
-    expect(chunks.some((chunk) => chunk.type === 'error')).toBe(true);
+    const errorChunk = chunks.find((chunk) => chunk.type === 'error');
+    expect(errorChunk?.errorText).toBe(
+      'Layanan AI sedang sibuk. Coba lagi sebentar lagi.',
+    );
     expect(supabase.from).toHaveBeenCalledTimes(1);
   });
 
-  it('enforces the per-IP chat rate limit and the global daily chat quota', async () => {
+  it('persists nothing when the consumer cancels the stream mid-answer', async () => {
+    vi.mocked(toUIMessageStream).mockReturnValueOnce(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: 'text-start', id: 't1' });
+          controller.enqueue({ type: 'text-delta', id: 't1', delta: 'sebagian' });
+          // The stream never ends: the consumer aborts mid-answer.
+        },
+      }) as never,
+    );
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await POST(chatRequest());
+
+    // Start the pipeline, then cancel: cancelling a never-started stream body
+    // does not propagate in this environment, and the cancel propagation to
+    // onEnd resolves asynchronously after reader.cancel() itself.
+    const reader = response.body?.getReader();
+    expect(reader).toBeDefined();
+    await reader?.read();
+    await reader?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(supabase.from).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists nothing when the model stream aborts', async () => {
+    vi.mocked(toUIMessageStream).mockReturnValueOnce(
+      chunkStream([
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', delta: 'sebagian' },
+        { type: 'abort', reason: 'model aborted' },
+      ]) as never,
+    );
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    await POST(chatRequest()).then((response) => response.text());
+
+    expect(supabase.from).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces the per-IP chat rate limit and the global daily chat quota after ownership', async () => {
     const supabase = createSupabaseMock([
       { data: documentRow(), error: null },
       { data: null, error: null },
@@ -463,8 +517,10 @@ describe('POST /api/chat', () => {
     );
   });
 
-  it('returns 429 RATE_LIMITED when the per-IP limit is exhausted', async () => {
-    const supabase = createSupabaseMock([]);
+  it('returns 429 RATE_LIMITED without retrieving when the per-IP limit is exhausted', async () => {
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+    ]);
     vi.mocked(getServiceClient).mockReturnValue(supabase.client);
     vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
     vi.mocked(enforceRateLimit).mockRejectedValue(
@@ -482,12 +538,15 @@ describe('POST /api/chat', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { code: 'RATE_LIMITED', retryAfter: 30 },
     });
-    expect(supabase.from).not.toHaveBeenCalled();
+    expect(supabase.from).toHaveBeenCalledTimes(1);
+    expect(enforceGlobalQuota).not.toHaveBeenCalled();
     expect(retrieveChunks).not.toHaveBeenCalled();
   });
 
-  it('returns 429 GLOBAL_LIMIT_REACHED when the daily quota is exhausted', async () => {
-    const supabase = createSupabaseMock([]);
+  it('returns 429 GLOBAL_LIMIT_REACHED without retrieving when the daily quota is exhausted', async () => {
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+    ]);
     vi.mocked(getServiceClient).mockReturnValue(supabase.client);
     vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
     vi.mocked(enforceGlobalQuota).mockRejectedValue(
@@ -505,7 +564,7 @@ describe('POST /api/chat', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { code: 'GLOBAL_LIMIT_REACHED', retryAfter: 3_600 },
     });
-    expect(supabase.from).not.toHaveBeenCalled();
+    expect(supabase.from).toHaveBeenCalledTimes(1);
     expect(retrieveChunks).not.toHaveBeenCalled();
   });
 
@@ -523,7 +582,7 @@ describe('POST /api/chat', () => {
     expect(enforceGlobalQuota).not.toHaveBeenCalled();
   });
 
-  it('returns 404 for a missing or foreign document', async () => {
+  it('returns 404 for a missing or foreign document without consuming quotas', async () => {
     const supabase = createSupabaseMock([
       { data: null, error: null },
       { data: null, error: null },
@@ -539,11 +598,13 @@ describe('POST /api/chat', () => {
     });
     expect(supabase.from).toHaveBeenCalledTimes(2);
     expect(supabase.questions[1].gt).not.toHaveBeenCalled();
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(enforceGlobalQuota).not.toHaveBeenCalled();
     expect(retrieveChunks).not.toHaveBeenCalled();
     expect(streamText).not.toHaveBeenCalled();
   });
 
-  it('returns 410 DOC_EXPIRED for an expired document owned by the session', async () => {
+  it('returns 410 DOC_EXPIRED for an expired document owned by the session without consuming quotas', async () => {
     const supabase = createSupabaseMock([
       { data: null, error: null },
       {
@@ -560,10 +621,12 @@ describe('POST /api/chat', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { code: 'DOC_EXPIRED', message: 'Dokumen sudah kedaluwarsa dan dihapus.' },
     });
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(enforceGlobalQuota).not.toHaveBeenCalled();
     expect(retrieveChunks).not.toHaveBeenCalled();
   });
 
-  it('returns 409 DOC_NOT_READY when the document is not ready', async () => {
+  it('returns 409 DOC_NOT_READY when the document is not ready without consuming quotas', async () => {
     const supabase = createSupabaseMock([
       { data: documentRow({ status: 'embedding' }), error: null },
     ]);
@@ -576,6 +639,8 @@ describe('POST /api/chat', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { code: 'DOC_NOT_READY', message: 'Dokumen masih diproses.' },
     });
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(enforceGlobalQuota).not.toHaveBeenCalled();
     expect(retrieveChunks).not.toHaveBeenCalled();
     expect(streamText).not.toHaveBeenCalled();
   });

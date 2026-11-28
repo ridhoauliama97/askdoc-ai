@@ -18,7 +18,11 @@ import {
 } from '@/lib/chat';
 import { getDocumentForSession } from '@/lib/documents';
 import { getEnv } from '@/lib/env';
-import { AppError, toErrorResponse } from '@/lib/errors';
+import {
+  AI_RATE_LIMITED_MESSAGE,
+  AppError,
+  toErrorResponse,
+} from '@/lib/errors';
 import { extractResponseText } from '@/lib/messages';
 import {
   enforceGlobalQuota,
@@ -65,16 +69,6 @@ export async function POST(request: NextRequest) {
     }
 
     const supabase = getServiceClient();
-    const ip = getClientIp(request.headers);
-
-    await enforceRateLimit(
-      supabase,
-      `chat:${hashIp(ip, env.RATE_LIMIT_SALT)}`,
-      CHAT_LIMIT,
-      CHAT_WINDOW_SECONDS,
-    );
-    await enforceGlobalQuota(supabase, 'chat', env.GLOBAL_DAILY_CHATS);
-
     const documentId = input.documentId;
     const document = await getDocumentForSession(
       supabase,
@@ -103,6 +97,17 @@ export async function POST(request: NextRequest) {
       throw new AppError('DOC_NOT_READY', 409, NOT_READY_MESSAGE);
     }
 
+    // Rate limits only protect requests that can actually reach the model:
+    // 404s, 410s, and not-ready documents do not consume quota.
+    const ip = getClientIp(request.headers);
+    await enforceRateLimit(
+      supabase,
+      `chat:${hashIp(ip, env.RATE_LIMIT_SALT)}`,
+      CHAT_LIMIT,
+      CHAT_WINDOW_SECONDS,
+    );
+    await enforceGlobalQuota(supabase, 'chat', env.GLOBAL_DAILY_CHATS);
+
     const chunks = await retrieveChunks(supabase, {
       documentId,
       query: getLastUserText(input.messages),
@@ -118,6 +123,11 @@ export async function POST(request: NextRequest) {
 
     const stream = createUIMessageStream({
       originalMessages: input.messages,
+      // Friendly Indonesian error text for mid-stream failures instead of the
+      // SDK default ("An error occurred."). A strict pre-flight 429 JSON
+      // remains deferred: the SSE response status is fixed once streaming
+      // starts.
+      onError: () => AI_RATE_LIMITED_MESSAGE,
       async execute({ writer }) {
         if (chunks.length === 0) {
           // No chunk above the threshold: stream the canned answer without
@@ -130,7 +140,6 @@ export async function POST(request: NextRequest) {
             delta: NOT_FOUND_ANSWER,
           });
           writer.write({ type: 'text-end', id: CANNED_TEXT_PART_ID });
-          writer.setOutcome({ status: 'completed' });
           return;
         }
 
@@ -156,12 +165,14 @@ export async function POST(request: NextRequest) {
             sendReasoning: false,
           }),
         );
-        writer.setOutcome({ status: 'completed' });
       },
-      async onEnd({ outcome, responseMessage }) {
-        // A fatal processing failure or consumer abort must not be persisted;
-        // only a fully completed stream becomes history.
-        if (outcome.status !== 'completed') {
+      async onEnd({ outcome, isAborted, isCancelled, responseMessage }) {
+        // Persist only a cleanly completed stream. A consumer cancel keeps
+        // the outcome 'unknown' and flags isCancelled; an abort chunk flags
+        // isAborted; a fatal processing failure sets outcome 'failed'. No
+        // outcome is declared here on purpose: declaring 'completed'
+        // synchronously would make a later cancel/abort look successful.
+        if (!(outcome.status === 'unknown' && !isAborted && !isCancelled)) {
           return;
         }
 
@@ -191,8 +202,9 @@ export async function POST(request: NextRequest) {
         ]);
 
         if (error) {
-          // Metadata-only logging per design §9; the answer already reached
-          // the client and the history can be re-fetched on the next visit.
+          // Metadata-only logging per design §9. The answer already reached
+          // the client, but a failed insert loses the exchange from history
+          // permanently; it is not retried.
           console.error('Failed to persist chat messages.', { documentId });
         }
       },

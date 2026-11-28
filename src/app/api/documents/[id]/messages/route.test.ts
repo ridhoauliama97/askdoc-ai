@@ -6,7 +6,7 @@ import { GET } from '@/app/api/documents/[id]/messages/route';
 import type { Database } from '@/lib/database.types';
 import { readSessionId } from '@/lib/session';
 import { getServiceClient } from '@/lib/supabase/server';
-import type { RagSource } from '@/lib/types';
+import type { DocumentRow, RagSource } from '@/lib/types';
 
 vi.mock('@/lib/supabase/server', () => ({
   getServiceClient: vi.fn(),
@@ -56,6 +56,7 @@ type QueryBuilder = {
   eq: ReturnType<typeof vi.fn>;
   gt: ReturnType<typeof vi.fn>;
   order: ReturnType<typeof vi.fn>;
+  maybeSingle: ReturnType<typeof vi.fn>;
   then: ReturnType<typeof vi.fn>;
 };
 
@@ -66,6 +67,7 @@ function queryBuilder(result: QueryResult): QueryBuilder {
     builder[method] = vi.fn(() => builder);
   }
 
+  builder.maybeSingle = vi.fn(() => Promise.resolve(result));
   builder.then = vi.fn(
     (
       onFulfilled?: (value: QueryResult) => unknown,
@@ -92,6 +94,26 @@ function createSupabaseMock(results: QueryResult[]) {
   };
 }
 
+function documentRow(overrides: Partial<DocumentRow> = {}): DocumentRow {
+  return {
+    id: DOCUMENT_ID,
+    session_id: SESSION_ID,
+    file_name: 'Peraturan Perusahaan.pdf',
+    file_size: 1_024,
+    page_count: 12,
+    chunk_count: 42,
+    status: 'ready',
+    error_code: null,
+    error_message: null,
+    storage_path: `${SESSION_ID}/${DOCUMENT_ID}.pdf`,
+    ingest_lock_until: null,
+    created_at: '2026-11-22T11:00:00Z',
+    updated_at: '2026-11-22T11:00:00Z',
+    expires_at: '2026-11-23T11:00:00Z',
+    ...overrides,
+  };
+}
+
 function request(id: string = DOCUMENT_ID) {
   return new NextRequest(
     `http://localhost:3000/api/documents/${id}/messages`,
@@ -110,6 +132,7 @@ beforeEach(() => {
 describe('GET /api/documents/:id/messages', () => {
   it('returns the mapped history filtered by document and session', async () => {
     const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
       { data: MESSAGE_ROWS, error: null },
     ]);
     vi.mocked(getServiceClient).mockReturnValue(supabase.client);
@@ -136,24 +159,25 @@ describe('GET /api/documents/:id/messages', () => {
       ],
     });
 
-    expect(supabase.questions[0].select).toHaveBeenCalledWith(
+    expect(supabase.questions[1].select).toHaveBeenCalledWith(
       'id, role, content, sources, created_at',
     );
-    expect(supabase.questions[0].eq).toHaveBeenCalledWith(
+    expect(supabase.questions[1].eq).toHaveBeenCalledWith(
       'document_id',
       DOCUMENT_ID,
     );
-    expect(supabase.questions[0].eq).toHaveBeenCalledWith(
+    expect(supabase.questions[1].eq).toHaveBeenCalledWith(
       'session_id',
       SESSION_ID,
     );
-    expect(supabase.questions[0].order).toHaveBeenCalledWith('created_at', {
+    expect(supabase.questions[1].order).toHaveBeenCalledWith('created_at', {
       ascending: true,
     });
   });
 
   it('maps an assistant row without sources to a plain text message', async () => {
     const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
       {
         data: [
           {
@@ -187,6 +211,43 @@ describe('GET /api/documents/:id/messages', () => {
     });
   });
 
+  it('returns 410 DOC_EXPIRED and never reads messages for an expired document', async () => {
+    const supabase = createSupabaseMock([
+      { data: null, error: null },
+      {
+        data: documentRow({ expires_at: '2026-11-22T11:59:59Z' }),
+        error: null,
+      },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await GET(request(), context());
+
+    expect(response.status).toBe(410);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'DOC_EXPIRED', message: 'Dokumen sudah kedaluwarsa dan dihapus.' },
+    });
+    expect(supabase.from).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns 404 for a foreign document without reading messages', async () => {
+    const supabase = createSupabaseMock([
+      { data: null, error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await GET(request(), context());
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'NOT_FOUND', message: 'Dokumen tidak ditemukan.' },
+    });
+    expect(supabase.from).toHaveBeenCalledTimes(2);
+  });
+
   it('returns 404 when there is no session cookie', async () => {
     vi.mocked(readSessionId).mockReturnValue(null);
 
@@ -210,6 +271,7 @@ describe('GET /api/documents/:id/messages', () => {
 
   it('maps a query error to INTERNAL_ERROR', async () => {
     const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
       { data: null, error: { message: 'database unavailable' } },
     ]);
     vi.mocked(getServiceClient).mockReturnValue(supabase.client);

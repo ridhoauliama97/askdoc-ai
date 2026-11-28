@@ -2,6 +2,7 @@ import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { TextUIPart } from 'ai';
 import type { Database } from '@/lib/database.types';
+import { getDocumentForSession } from '@/lib/documents';
 import { AppError, INTERNAL_ERROR_MESSAGE } from '@/lib/errors';
 import type { RagSource, RagUIMessage } from '@/lib/types';
 
@@ -54,17 +55,46 @@ export function extractResponseText(parts: RagUIMessage['parts']): string {
     .join('');
 }
 
+const NOT_FOUND_MESSAGE = 'Dokumen tidak ditemukan.';
+const EXPIRED_MESSAGE = 'Dokumen sudah kedaluwarsa dan dihapus.';
+
 /**
  * Fetches the chat history for a document owned by the session, oldest
  * first. The session_id filter is defense in depth: messages are only ever
  * readable by the session that owns both the document and the rows. The
  * sources jsonb was written by this server, so it is trusted as `RagSource[]`.
+ *
+ * The parent document must still be non-expired (design §6.4): history of a
+ * document past its 24-hour TTL is inaccessible even before the cleanup cron
+ * removes the rows. Owned-expired documents surface `DOC_EXPIRED`; foreign
+ * or missing documents surface `NOT_FOUND`.
  */
 export async function getMessagesForDocument(
   supabase: SupabaseClient<Database>,
   documentId: string,
   sessionId: string,
 ): Promise<RagUIMessage[]> {
+  const document = await getDocumentForSession(
+    supabase,
+    documentId,
+    sessionId,
+  );
+
+  if (!document) {
+    const expired = await getDocumentForSession(
+      supabase,
+      documentId,
+      sessionId,
+      { includeExpired: true },
+    );
+
+    if (expired) {
+      throw new AppError('DOC_EXPIRED', 410, EXPIRED_MESSAGE);
+    }
+
+    throw new AppError('NOT_FOUND', 404, NOT_FOUND_MESSAGE);
+  }
+
   const { data, error } = await supabase
     .from('rag_messages')
     .select('id, role, content, sources, created_at')
