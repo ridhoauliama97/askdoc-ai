@@ -62,6 +62,27 @@ export const SUMMARY_INSTRUCTION =
   'Pengguna meminta ringkasan seluruh dokumen. Rangkum poin-poin utama dari konteks, kelompokkan per bagian jika memungkinkan, dan sertakan [Halaman N] pada setiap poin. Jangan menambahkan fakta di luar konteks. Jika konteks tidak mencukupi, sebutkan bagian yang tidak tersedia.';
 
 /**
+ * Whole-document wording. These phrases are strong enough to mean a summary
+ * even when the question also names a section, so they are checked before
+ * the section-reference guard below.
+ */
+const WHOLE_DOCUMENT_PHRASES = [
+  'seluruh dokumen',
+  'keseluruhan dokumen',
+  'garis besar',
+  'overview',
+  'secara keseluruhan',
+] as const;
+
+/**
+ * A named section followed by an identifier ("Pasal 4", "section 4",
+ * "halaman 12", "bab IV") makes the question factually scoped to that
+ * section, not a whole-document summary.
+ */
+const SECTION_REFERENCE_PATTERN =
+  /\b(?:pasal|bab|ayat|section|halaman|page|bagian)\s+(?:\d+[a-z]?|[ivxlcdm]+)\b/;
+
+/**
  * Phrases and word stems that mark a summary/meta question. Matching is done
  * on a lowercased, punctuation-free copy so "ringkasan," and "ringkasan"
  * behave the same.
@@ -69,11 +90,14 @@ export const SUMMARY_INSTRUCTION =
 const SUMMARY_PHRASES = [
   'gambaran umum',
   'apa isi',
+  'apa isinya',
+  'isinya apa',
   'isi dokumen',
+  'isi pdf',
   'tentang apa',
-  'jelaskan dokumen',
   'poin utama',
   'main points',
+  'what is this document about',
 ] as const;
 
 const SUMMARY_PATTERNS = [
@@ -81,7 +105,6 @@ const SUMMARY_PATTERNS = [
   /\b(?:me|di)?ringkas\w*/,
   /\b(?:me|di)?rangkum\w*/,
   /\bsummar\w*/,
-  /\boverview\b/,
 ] as const;
 
 /**
@@ -89,16 +112,27 @@ const SUMMARY_PATTERNS = [
  * whole document rather than a fact that similarity retrieval can find.
  */
 export function isSummaryQuestion(question: string): boolean {
-  const normalized = ` ${question
+  const normalized = question
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
-    .trim()} `;
+    .trim();
+  const padded = ` ${normalized} `;
 
-  if (normalized.trim().length === 0) {
+  if (normalized.length === 0) {
     return false;
   }
 
-  if (SUMMARY_PHRASES.some((phrase) => normalized.includes(` ${phrase} `))) {
+  if (
+    WHOLE_DOCUMENT_PHRASES.some((phrase) => padded.includes(` ${phrase} `))
+  ) {
+    return true;
+  }
+
+  if (SECTION_REFERENCE_PATTERN.test(normalized)) {
+    return false;
+  }
+
+  if (SUMMARY_PHRASES.some((phrase) => padded.includes(` ${phrase} `))) {
     return true;
   }
 
