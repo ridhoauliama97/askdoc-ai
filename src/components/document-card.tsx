@@ -15,7 +15,8 @@ import {
 } from '@/components/ui/dialog';
 import { Progress } from '@/components/ui/progress';
 import { StatusBadge } from '@/components/status-badge';
-import { formatBytes, formatTimeLeft } from '@/lib/format';
+import { useExpiryState } from '@/hooks/use-expiry-state';
+import { formatBytes } from '@/lib/format';
 import type { DocumentListItem, DocumentStatus } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -65,8 +66,9 @@ export function DocumentCard({
     totalChunks,
   } = document;
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const expiry = useExpiryState(expiresAt);
+  const expired = expiry.expired;
 
-  const timeLeft = formatTimeLeft(expiresAt);
   const progress =
     totalChunks > 0
       ? Math.round((embeddedChunks / totalChunks) * 100)
@@ -83,10 +85,22 @@ export function DocumentCard({
     .filter(Boolean)
     .join(' · ');
 
+  function handleSelect() {
+    if (expired) {
+      return;
+    }
+
+    onSelect?.(id);
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (expired) {
+      return;
+    }
+
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      onSelect?.(id);
+      handleSelect();
     }
   }
 
@@ -108,11 +122,17 @@ export function DocumentCard({
           <div className="flex items-start gap-2">
             <div
               role="button"
-              tabIndex={0}
+              tabIndex={expired ? -1 : 0}
               aria-pressed={selected}
-              onClick={() => onSelect?.(id)}
+              aria-disabled={expired || undefined}
+              onClick={handleSelect}
               onKeyDown={handleKeyDown}
-              className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+              className={cn(
+                'flex min-w-0 flex-1 items-start gap-2.5 rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none',
+                expired
+                  ? 'cursor-default'
+                  : 'cursor-pointer hover:bg-muted/50',
+              )}
             >
               <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                 <FileText aria-hidden="true" className="size-4" />
@@ -163,10 +183,24 @@ export function DocumentCard({
             </p>
           ) : null}
 
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <div
+            data-testid="document-expiry"
+            data-prominent={expiry.expiringSoon ? 'true' : undefined}
+            data-expired={expired ? 'true' : undefined}
+            className={cn(
+              'flex items-center gap-1.5 text-xs',
+              expired || expiry.expiringSoon
+                ? 'font-medium text-destructive'
+                : 'text-muted-foreground',
+            )}
+          >
             <Clock3 aria-hidden="true" className="size-3" />
             <span>
-              {timeLeft === 'Kedaluwarsa' ? timeLeft : `Sisa ${timeLeft}`}
+              {expired
+                ? 'Kedaluwarsa'
+                : expiry.timeLeft
+                  ? `Sisa ${expiry.timeLeft}`
+                  : 'Sisa waktu tidak diketahui'}
             </span>
           </div>
 
@@ -178,7 +212,7 @@ export function DocumentCard({
                 size="xs"
                 className="h-auto p-0 text-[11px]"
                 aria-label={`Lanjutkan pemrosesan ${fileName}`}
-                disabled={resumeDisabled}
+                disabled={resumeDisabled || expired}
                 onClick={() => onResume?.(id)}
               >
                 Lanjutkan

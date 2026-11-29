@@ -14,7 +14,26 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import { useDocuments } from '@/hooks/use-documents';
+import { useExpiryState } from '@/hooks/use-expiry-state';
 import { useIngest } from '@/hooks/use-ingest';
+import type { DocumentListItem, DocumentStatus } from '@/lib/types';
+import { DOCUMENT_TTL_HOURS } from '@/lib/upload';
+
+type SelectionSnapshot = {
+  id: string;
+  fileName: string;
+  status: DocumentStatus;
+  expiresAt: string;
+};
+
+function toSelectionSnapshot(document: DocumentListItem): SelectionSnapshot {
+  return {
+    id: document.id,
+    fileName: document.fileName,
+    status: document.status,
+    expiresAt: document.expiresAt,
+  };
+}
 
 export function AppShell() {
   const {
@@ -27,6 +46,8 @@ export function AppShell() {
     updateDocumentProgress,
   } = useDocuments();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedSnapshot, setSelectedSnapshot] =
+    useState<SelectionSnapshot | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [optimisticParsingIds, setOptimisticParsingIds] = useState<string[]>(
@@ -54,6 +75,17 @@ export function AppShell() {
   const selectedDocument =
     displayDocuments.find((document) => document.id === selectedId) ?? null;
 
+  // The snapshot captured at selection time lets a polling refresh that
+  // drops the document at expiry still show the friendly expired state.
+  const snapshotExpiry = useExpiryState(selectedSnapshot?.expiresAt ?? null);
+  const expiredSelection =
+    selectedId !== null &&
+    selectedSnapshot?.id === selectedId &&
+    snapshotExpiry.expired
+      ? selectedSnapshot
+      : null;
+  const chatDocument = selectedDocument ?? expiredSelection;
+
   useEffect(() => {
     if (ingestProgress) {
       updateDocumentProgress(ingestProgress.documentId, ingestProgress);
@@ -73,14 +105,34 @@ export function AppShell() {
   }, [ingestError, refresh]);
 
   function selectDocument(id: string) {
+    const document = displayDocuments.find((item) => item.id === id);
+
     setSelectedId(id);
+    setSelectedSnapshot(document ? toSelectionSnapshot(document) : null);
     setIsSidebarOpen(false);
   }
 
   function resumeDocument(id: string) {
+    const document = displayDocuments.find((item) => item.id === id);
+
     setSelectedId(id);
+    setSelectedSnapshot(document ? toSelectionSnapshot(document) : null);
     setIsSidebarOpen(false);
     void startIngest(id);
+  }
+
+  function chooseAnotherDocument() {
+    setSelectedId(null);
+    setSelectedSnapshot(null);
+  }
+
+  async function handleDelete(id: string) {
+    const deleted = await deleteDocument(id);
+
+    if (deleted && id === selectedId) {
+      setSelectedId(null);
+      setSelectedSnapshot(null);
+    }
   }
 
   function markParsing(documentId: string) {
@@ -104,6 +156,14 @@ export function AppShell() {
       if (documentId) {
         markParsing(documentId);
         setSelectedId(documentId);
+        setSelectedSnapshot({
+          id: documentId,
+          fileName: file.name,
+          status: 'parsing',
+          expiresAt: new Date(
+            Date.now() + DOCUMENT_TTL_HOURS * 60 * 60 * 1_000,
+          ).toISOString(),
+        });
         setIsSidebarOpen(false);
         void startIngest(documentId);
       }
@@ -146,7 +206,7 @@ export function AppShell() {
               error={error}
               onRetry={() => void refresh()}
               onResume={resumeDocument}
-              onDelete={(id) => void deleteDocument(id)}
+              onDelete={(id) => void handleDelete(id)}
               onResumeError={() => void resumeIngest()}
               ingestError={ingestError}
               resumeDisabled={isIngesting}
@@ -174,7 +234,7 @@ export function AppShell() {
             error={error}
             onRetry={() => void refresh()}
             onResume={resumeDocument}
-            onDelete={(id) => void deleteDocument(id)}
+            onDelete={(id) => void handleDelete(id)}
             onResumeError={() => void resumeIngest()}
             ingestError={ingestError}
             resumeDisabled={isIngesting}
@@ -182,9 +242,11 @@ export function AppShell() {
         </aside>
 
         <ChatPanel
-          documentId={selectedDocument?.id ?? null}
-          fileName={selectedDocument?.fileName ?? null}
-          status={selectedDocument?.status ?? 'awaiting_upload'}
+          documentId={chatDocument?.id ?? null}
+          fileName={chatDocument?.fileName ?? null}
+          status={chatDocument?.status ?? 'awaiting_upload'}
+          expiresAt={chatDocument?.expiresAt ?? null}
+          onSelectOther={chooseAnotherDocument}
         />
       </div>
     </div>

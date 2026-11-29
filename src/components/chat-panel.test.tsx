@@ -1,5 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHAT_EXPIRED_MESSAGE } from '@/lib/chat-errors';
 import type { DocumentStatus, RagUIMessage } from '@/lib/types';
 import { ChatPanel } from './chat-panel';
 import { Composer } from './composer';
@@ -119,9 +127,17 @@ function renderPanel({
   documentId = DOCUMENT_ID,
   fileName = 'peraturan-perusahaan.pdf',
   status = 'ready' as DocumentStatus,
+  expiresAt = null as string | null,
+  onSelectOther = undefined as (() => void) | undefined,
 } = {}) {
   return render(
-    <ChatPanel documentId={documentId} fileName={fileName} status={status} />,
+    <ChatPanel
+      documentId={documentId}
+      fileName={fileName}
+      status={status}
+      expiresAt={expiresAt}
+      onSelectOther={onSelectOther}
+    />,
   );
 }
 
@@ -137,6 +153,10 @@ beforeEach(() => {
   fetchMock.mockReset();
   mockFetchRoutes();
   vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('ChatPanel', () => {
@@ -262,10 +282,12 @@ describe('ChatPanel', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows a friendly error banner with retry for expired documents (410)', async () => {
+  it('shows the expired copy, disables the composer, and offers another document (410)', async () => {
     mockFetchRoutes({ chatStatus: 410 });
 
-    renderPanel();
+    const onSelectOther = vi.fn();
+
+    renderPanel({ onSelectOther });
 
     const composer = await findEnabledComposer();
 
@@ -273,10 +295,67 @@ describe('ChatPanel', () => {
     fireEvent.keyDown(composer, { key: 'Enter' });
 
     const banner = await screen.findByRole('alert');
-    expect(banner).toHaveTextContent('kedaluwarsa');
+    expect(banner).toHaveTextContent('Dokumen sudah kedaluwarsa dan dihapus.');
     expect(
-      screen.getByRole('button', { name: 'Coba lagi' }),
-    ).toBeInTheDocument();
+      screen.queryByRole('button', { name: 'Coba lagi' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Pertanyaan')).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pilih dokumen lain' }));
+
+    expect(onSelectOther).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the expired state and disables the composer for a past expiresAt', async () => {
+    const onSelectOther = vi.fn();
+
+    renderPanel({
+      expiresAt: '2020-01-01T00:00:00.000Z',
+      onSelectOther,
+    });
+
+    expect(await screen.findByText(CHAT_EXPIRED_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByLabelText('Pertanyaan')).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pilih dokumen lain' }));
+
+    expect(onSelectOther).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the remaining time in the header and highlights it under six hours', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
+
+    renderPanel({ expiresAt: '2026-11-22T14:00:00.000Z' });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const expiry = screen.getByTestId('chat-expiry');
+
+    expect(expiry).toHaveTextContent('Sisa 4 jam');
+    expect(expiry).toHaveAttribute('data-prominent', 'true');
+  });
+
+  it('switches to the expired state when expiry passes while the document is open', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
+
+    renderPanel({ expiresAt: '2026-11-22T10:01:00.000Z' });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByLabelText('Pertanyaan')).toBeEnabled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    expect(screen.getByText(CHAT_EXPIRED_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByLabelText('Pertanyaan')).toBeDisabled();
   });
 
   it('shows a friendly generic error banner with retry', async () => {

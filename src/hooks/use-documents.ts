@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { useNow } from '@/hooks/use-now';
 import { getBrowserClient } from '@/lib/supabase/browser';
+import {
+  isDocumentExpired,
+  isDocumentExpiringSoon,
+} from '@/lib/retention';
 import type { DocumentListItem, DocumentStatus } from '@/lib/types';
 import {
   DELETE_DOCUMENT_MESSAGE,
@@ -123,6 +128,7 @@ export function useDocuments() {
   const [documents, setDocuments] = useState<DocumentListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const nowMs = useNow();
   const mountedRef = useRef(true);
 
   const applyDocumentList = useCallback(
@@ -132,7 +138,14 @@ export function useDocuments() {
       }
 
       if (nextDocuments) {
-        setDocuments((current) => mergeDocumentList(current, nextDocuments));
+        setDocuments((current) =>
+          mergeDocumentList(
+            current,
+            nextDocuments.filter(
+              (document) => !isDocumentExpired(document.expiresAt),
+            ),
+          ),
+        );
         setError(null);
       } else {
         setError(DOCUMENTS_LOAD_MESSAGE);
@@ -156,7 +169,13 @@ export function useDocuments() {
     };
   }, [applyDocumentList]);
 
-  const shouldPoll = documents.some(isProcessing);
+  const nowDate = nowMs === 0 ? null : new Date(nowMs);
+  const shouldPoll = documents.some(
+    (document) =>
+      isProcessing(document) ||
+      (nowDate !== null &&
+        isDocumentExpiringSoon(document.expiresAt, nowDate)),
+  );
 
   useEffect(() => {
     if (!shouldPoll) {

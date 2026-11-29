@@ -1,5 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentListItem } from '@/lib/types';
 import { AppShell } from './app-shell';
 
@@ -22,7 +28,7 @@ const document: DocumentListItem = {
   fileSize: 2 * 1024 * 1024,
   pageCount: 12,
   status: 'ready',
-  expiresAt: '2026-11-23T12:00:00.000Z',
+  expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1_000).toISOString(),
   embeddedChunks: 30,
   totalChunks: 30,
 };
@@ -95,6 +101,10 @@ function ingestState(
 beforeEach(() => {
   useDocumentsMock.mockReturnValue(hookState());
   useIngestMock.mockReturnValue(ingestState());
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('AppShell', () => {
@@ -380,6 +390,40 @@ describe('AppShell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Coba lagi' }));
 
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the expired state after a poll drops the selected document', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
+
+    const expiringDocument: DocumentListItem = {
+      ...document,
+      expiresAt: '2026-11-22T10:01:00.000Z',
+    };
+
+    useDocumentsMock.mockReturnValue(
+      hookState({ documents: [expiringDocument] }),
+    );
+
+    const { rerender } = render(<AppShell />);
+
+    fireEvent.click(screen.getByText('peraturan-perusahaan.pdf'));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    expect(
+      screen.getByText('Dokumen sudah kedaluwarsa dan dihapus.'),
+    ).toBeInTheDocument();
+
+    useDocumentsMock.mockReturnValue(hookState({ documents: [] }));
+    rerender(<AppShell />);
+
+    expect(
+      screen.getByText('Dokumen sudah kedaluwarsa dan dihapus.'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Pertanyaan')).toBeDisabled();
   });
 
   it('confirms and deletes a document from the sidebar', async () => {

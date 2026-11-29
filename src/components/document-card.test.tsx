@@ -9,9 +9,14 @@ const document: DocumentListItem = {
   fileSize: 2 * 1024 * 1024,
   pageCount: 12,
   status: 'ready',
-  expiresAt: '2026-11-22T12:30:00.000Z',
+  expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1_000).toISOString(),
   embeddedChunks: 30,
   totalChunks: 30,
+};
+
+const documentAt1030 = {
+  ...document,
+  expiresAt: '2026-11-22T12:30:00.000Z',
 };
 
 afterEach(() => {
@@ -23,7 +28,7 @@ describe('DocumentCard', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
 
-    render(<DocumentCard document={document} />);
+    render(<DocumentCard document={documentAt1030} />);
 
     expect(screen.getByText('peraturan-perusahaan.pdf')).toBeInTheDocument();
     expect(screen.getByText(/2 MB/)).toBeInTheDocument();
@@ -146,7 +151,7 @@ describe('DocumentCard', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-22T12:29:30.000Z'));
 
-    render(<DocumentCard document={document} />);
+    render(<DocumentCard document={documentAt1030} />);
 
     expect(screen.getByText('Sisa kurang dari 1 menit')).toBeInTheDocument();
   });
@@ -199,5 +204,69 @@ describe('DocumentCard', () => {
     expect(
       screen.queryByRole('button', { name: /Hapus/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it('makes the countdown prominent when less than six hours remain', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
+
+    render(<DocumentCard document={documentAt1030} />);
+
+    const expiry = screen.getByTestId('document-expiry');
+
+    expect(expiry).toHaveTextContent('Sisa 2 jam 30 menit');
+    expect(expiry).toHaveAttribute('data-prominent', 'true');
+  });
+
+  it('shows Kedaluwarsa and disables opening or resuming a past-expiry document', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T13:00:00.000Z'));
+
+    const onSelect = vi.fn();
+    const onResume = vi.fn();
+
+    render(
+      <DocumentCard
+        document={{ ...documentAt1030, status: 'embedding' }}
+        onSelect={onSelect}
+        onResume={onResume}
+      />,
+    );
+
+    expect(screen.getByText('Kedaluwarsa')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('peraturan-perusahaan.pdf'));
+
+    expect(onSelect).not.toHaveBeenCalled();
+
+    const resume = screen.getByRole('button', {
+      name: 'Lanjutkan pemrosesan peraturan-perusahaan.pdf',
+    });
+
+    expect(resume).toBeDisabled();
+
+    fireEvent.click(resume);
+
+    expect(onResume).not.toHaveBeenCalled();
+  });
+
+  it('keeps the delete confirmation available for an expired document', async () => {
+    const onDelete = vi.fn();
+
+    render(
+      <DocumentCard
+        document={{ ...document, expiresAt: '2020-01-01T00:00:00.000Z' }}
+        onDelete={onDelete}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Hapus peraturan-perusahaan.pdf',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Hapus dokumen' }));
+
+    expect(onDelete).toHaveBeenCalledWith(document.id);
   });
 });

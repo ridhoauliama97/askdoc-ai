@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentListItem } from '@/lib/types';
 import { MAX_PDF_BYTES } from '@/lib/upload';
-import { useDocuments } from './use-documents';
+import { DOCUMENTS_POLL_INTERVAL_MS, useDocuments } from './use-documents';
 
 const { toastError, uploadToSignedUrl } = vi.hoisted(() => ({
   toastError: vi.fn(),
@@ -38,7 +38,7 @@ const uploadedDocument: DocumentListItem = {
   fileSize: 9,
   pageCount: null,
   status: 'awaiting_upload',
-  expiresAt: '2026-11-23T12:00:00.000Z',
+  expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1_000).toISOString(),
   embeddedChunks: 0,
   totalChunks: 0,
 };
@@ -426,6 +426,59 @@ describe('useDocuments', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('polls every 5 seconds near expiry and removes the expired document', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
+
+    const expiringDocument: DocumentListItem = {
+      ...uploadedDocument,
+      status: 'ready',
+      expiresAt: '2026-11-22T10:02:00.000Z',
+    };
+
+    let documents: DocumentListItem[] = [expiringDocument];
+
+    fetchMock.mockImplementation(async () => jsonResponse({ documents }));
+
+    const { result } = renderHook(() => useDocuments());
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.documents).toEqual([expiringDocument]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DOCUMENTS_POLL_INTERVAL_MS);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.current.documents).toEqual([expiringDocument]);
+
+    documents = [];
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DOCUMENTS_POLL_INTERVAL_MS);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.current.documents).toEqual([]);
+  });
+
+  it('omits a document whose expiry has already passed when it loads', async () => {
+    const expiredDocument: DocumentListItem = {
+      ...uploadedDocument,
+      expiresAt: '2020-01-01T00:00:00.000Z',
+    };
+
+    fetchMock.mockResolvedValue(jsonResponse({ documents: [expiredDocument] }));
+
+    const { result } = await renderDocumentsHook();
+
+    expect(result.current.documents).toEqual([]);
   });
 
   it('does not poll when no document is processing', async () => {
