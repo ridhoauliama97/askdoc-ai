@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@/lib/database.types';
 import { AppError, INTERNAL_ERROR_MESSAGE } from '@/lib/errors';
 import {
+  getSmallDocumentChunks,
   getSummaryChunks,
   retrieveChunks,
   toRagSources,
@@ -63,6 +64,27 @@ function createChunksSupabase(result: RpcResult) {
   builder.select.mockReturnValue(builder);
   builder.eq.mockReturnValue(builder);
   builder.order.mockResolvedValue(result);
+  const from = vi.fn(() => builder);
+
+  return {
+    client: { from } as unknown as SupabaseClient<Database>,
+    from,
+    builder,
+  };
+}
+
+function createLimitedChunksSupabase(result: RpcResult) {
+  const builder = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    order: vi.fn(),
+    limit: vi.fn(),
+  };
+
+  builder.select.mockReturnValue(builder);
+  builder.eq.mockReturnValue(builder);
+  builder.order.mockReturnValue(builder);
+  builder.limit.mockResolvedValue(result);
   const from = vi.fn(() => builder);
 
   return {
@@ -190,6 +212,92 @@ describe('retrieveChunks', () => {
       message: INTERNAL_ERROR_MESSAGE,
     });
     expect(rpc).toHaveBeenCalled();
+  });
+});
+
+describe('getSmallDocumentChunks', () => {
+  it('returns every chunk in order with zero similarity when the document fits', async () => {
+    const rows = Array.from({ length: 8 }, (_, index) => chunkRow(index + 1));
+    const { client, from, builder } = createLimitedChunksSupabase({
+      data: rows,
+      error: null,
+    });
+
+    await expect(
+      getSmallDocumentChunks(client, DOCUMENT_ID, 8),
+    ).resolves.toEqual([
+      { chunkId: 1, page: 1, content: 'Konten bagian 1.', similarity: 0 },
+      { chunkId: 2, page: 2, content: 'Konten bagian 2.', similarity: 0 },
+      { chunkId: 3, page: 3, content: 'Konten bagian 3.', similarity: 0 },
+      { chunkId: 4, page: 4, content: 'Konten bagian 4.', similarity: 0 },
+      { chunkId: 5, page: 5, content: 'Konten bagian 5.', similarity: 0 },
+      { chunkId: 6, page: 6, content: 'Konten bagian 6.', similarity: 0 },
+      { chunkId: 7, page: 7, content: 'Konten bagian 7.', similarity: 0 },
+      { chunkId: 8, page: 8, content: 'Konten bagian 8.', similarity: 0 },
+    ]);
+
+    expect(from).toHaveBeenCalledWith('rag_chunks');
+    expect(builder.select).toHaveBeenCalledWith('id, page_number, content');
+    expect(builder.eq).toHaveBeenCalledWith('document_id', DOCUMENT_ID);
+    expect(builder.order).toHaveBeenCalledWith('chunk_index', {
+      ascending: true,
+    });
+    // One extra row proves whether the document fits without a count query.
+    expect(builder.limit).toHaveBeenCalledWith(9);
+    expect(embedQuestionMock).not.toHaveBeenCalled();
+  });
+
+  it('defaults to a maximum of eight chunks', async () => {
+    const rows = Array.from({ length: 8 }, (_, index) => chunkRow(index + 1));
+    const { client, builder } = createLimitedChunksSupabase({
+      data: rows,
+      error: null,
+    });
+
+    await expect(
+      getSmallDocumentChunks(client, DOCUMENT_ID),
+    ).resolves.toHaveLength(8);
+    expect(builder.limit).toHaveBeenCalledWith(9);
+  });
+
+  it('returns null when the document has more than maxChunks chunks', async () => {
+    const rows = Array.from({ length: 9 }, (_, index) => chunkRow(index + 1));
+    const { client } = createLimitedChunksSupabase({ data: rows, error: null });
+
+    await expect(
+      getSmallDocumentChunks(client, DOCUMENT_ID, 8),
+    ).resolves.toBeNull();
+  });
+
+  it('returns an empty array when the document has no chunks', async () => {
+    const empty = createLimitedChunksSupabase({ data: [], error: null });
+    await expect(
+      getSmallDocumentChunks(empty.client, DOCUMENT_ID),
+    ).resolves.toEqual([]);
+
+    const nullData = createLimitedChunksSupabase({ data: null, error: null });
+    await expect(
+      getSmallDocumentChunks(nullData.client, DOCUMENT_ID),
+    ).resolves.toEqual([]);
+  });
+
+  it('throws an INTERNAL_ERROR AppError when the query fails', async () => {
+    const { client, from } = createLimitedChunksSupabase({
+      data: null,
+      error: { message: 'database unavailable' },
+    });
+
+    await expect(
+      getSmallDocumentChunks(client, DOCUMENT_ID),
+    ).rejects.toBeInstanceOf(AppError);
+    await expect(
+      getSmallDocumentChunks(client, DOCUMENT_ID),
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_ERROR',
+      status: 500,
+      message: INTERNAL_ERROR_MESSAGE,
+    });
+    expect(from).toHaveBeenCalled();
   });
 });
 

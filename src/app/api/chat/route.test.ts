@@ -9,7 +9,11 @@ import { SYSTEM_PROMPT, SUMMARY_INSTRUCTION } from '@/lib/chat';
 import type { Database } from '@/lib/database.types';
 import { AppError } from '@/lib/errors';
 import { enforceGlobalQuota, enforceRateLimit } from '@/lib/rate-limit';
-import { getSummaryChunks, retrieveChunks } from '@/lib/retrieval';
+import {
+  getSmallDocumentChunks,
+  getSummaryChunks,
+  retrieveChunks,
+} from '@/lib/retrieval';
 import { readSessionId } from '@/lib/session';
 import { getServiceClient } from '@/lib/supabase/server';
 import type { DocumentRow, RagSource } from '@/lib/types';
@@ -71,6 +75,7 @@ vi.mock('@/lib/retrieval', async (importOriginal) => {
     ...actual,
     retrieveChunks: vi.fn(),
     getSummaryChunks: vi.fn(),
+    getSmallDocumentChunks: vi.fn(),
   };
 });
 
@@ -288,6 +293,7 @@ beforeEach(() => {
   vi.mocked(enforceGlobalQuota).mockReset().mockResolvedValue(undefined);
   vi.mocked(retrieveChunks).mockReset().mockResolvedValue(CHUNKS);
   vi.mocked(getSummaryChunks).mockReset().mockResolvedValue(CHUNKS);
+  vi.mocked(getSmallDocumentChunks).mockReset().mockResolvedValue(null);
   vi.mocked(streamText).mockReset().mockReturnValue({
     stream: new ReadableStream(),
   } as never);
@@ -468,6 +474,176 @@ describe('POST /api/chat', () => {
     });
   });
 
+  describe('small document fast path', () => {
+    const SMALL_QUESTION = 'Pengalaman kerja hanya 3 saja?';
+    const SUMMARY_QUESTION = 'Apa sebenernya inti dari isi PDF tsb?';
+
+    const SMALL_DOC_CHUNKS = [
+      {
+        chunkId: 101,
+        page: 1,
+        content: 'Profil kandidat fiktif.',
+        similarity: 0,
+      },
+      {
+        chunkId: 102,
+        page: 2,
+        content: 'Pengalaman kerja: tiga posisi.',
+        similarity: 0,
+      },
+      {
+        chunkId: 103,
+        page: 3,
+        content: 'Pendidikan: sarjana informatika.',
+        similarity: 0,
+      },
+    ];
+
+    it('answers a factual question from all chunks without embedding or threshold retrieval', async () => {
+      vi.mocked(getSmallDocumentChunks).mockResolvedValue(SMALL_DOC_CHUNKS);
+      const supabase = createSupabaseMock([
+        { data: documentRow(), error: null },
+        { data: null, error: null },
+      ]);
+      vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+      vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+      const response = await POST(
+        chatRequest({
+          messages: [
+            {
+              id: 'm1',
+              role: 'user',
+              parts: [{ type: 'text', text: SMALL_QUESTION }],
+            },
+          ],
+        }),
+      );
+      const sse = await readSseChunks(response);
+
+      expect(getSmallDocumentChunks).toHaveBeenCalledWith(
+        supabase.client,
+        DOCUMENT_ID,
+        8,
+      );
+      expect(retrieveChunks).not.toHaveBeenCalled();
+      expect(getSummaryChunks).not.toHaveBeenCalled();
+      expect(streamText).toHaveBeenCalledTimes(1);
+
+      const [args] = vi.mocked(streamText).mock.calls[0];
+      expect(args.instructions).toContain(SYSTEM_PROMPT);
+      expect(args.instructions).not.toContain(SUMMARY_INSTRUCTION);
+      expect(args.instructions).toContain(
+        '<page n="1">Profil kandidat fiktif.</page>',
+      );
+      expect(args.instructions).toContain(
+        '<page n="2">Pengalaman kerja: tiga posisi.</page>',
+      );
+      expect(args.instructions).toContain(
+        '<page n="3">Pendidikan: sarjana informatika.</page>',
+      );
+
+      const sourcesPart = sse.find((chunk) => chunk.type === 'data-sources');
+      const data = sourcesPart?.data as RagSource[];
+      expect(data.map((source) => source.page)).toEqual([1, 2, 3]);
+      expect(data.every((source) => source.similarity === 0)).toBe(true);
+
+      const text = sse
+        .filter((chunk) => chunk.type === 'text-delta')
+        .map((chunk) => chunk.delta as string)
+        .join('');
+      expect(text).toBe(ANSWER_TEXT);
+    });
+
+    it('passes the combined last two user messages to retrieval for a large document', async () => {
+      vi.mocked(getSmallDocumentChunks).mockResolvedValue(null);
+      const previousQuestion = 'Berapa lama pengalaman kerja yang diminta?';
+      const supabase = createSupabaseMock([
+        { data: documentRow(), error: null },
+        { data: null, error: null },
+      ]);
+      vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+      vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+      await POST(
+        chatRequest({
+          messages: [
+            {
+              id: 'm1',
+              role: 'user',
+              parts: [{ type: 'text', text: previousQuestion }],
+            },
+            {
+              id: 'm2',
+              role: 'assistant',
+              parts: [{ type: 'text', text: 'Lima tahun [Halaman 2].' }],
+            },
+            {
+              id: 'm3',
+              role: 'user',
+              parts: [{ type: 'text', text: SMALL_QUESTION }],
+            },
+          ],
+        }),
+      ).then((response) => response.text());
+
+      expect(getSmallDocumentChunks).toHaveBeenCalledWith(
+        supabase.client,
+        DOCUMENT_ID,
+        8,
+      );
+      expect(retrieveChunks).toHaveBeenCalledWith(supabase.client, {
+        documentId: DOCUMENT_ID,
+        query: `${previousQuestion} ${SMALL_QUESTION}`,
+        matchCount: 5,
+        threshold: 0.35,
+      });
+
+      const rows = insertedRows(supabase);
+      expect(rows[0]).toMatchObject({
+        role: 'user',
+        content: SMALL_QUESTION,
+      });
+    });
+
+    it('uses the small document chunks for a summary without sampling', async () => {
+      vi.mocked(getSmallDocumentChunks).mockResolvedValue(SMALL_DOC_CHUNKS);
+      const supabase = createSupabaseMock([
+        { data: documentRow(), error: null },
+        { data: null, error: null },
+      ]);
+      vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+      vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+      await POST(
+        chatRequest({
+          messages: [
+            {
+              id: 'm1',
+              role: 'user',
+              parts: [{ type: 'text', text: SUMMARY_QUESTION }],
+            },
+          ],
+        }),
+      ).then((response) => response.text());
+
+      expect(getSmallDocumentChunks).toHaveBeenCalledWith(
+        supabase.client,
+        DOCUMENT_ID,
+        8,
+      );
+      expect(getSummaryChunks).not.toHaveBeenCalled();
+      expect(retrieveChunks).not.toHaveBeenCalled();
+
+      const [args] = vi.mocked(streamText).mock.calls[0];
+      expect(args.instructions).toContain(SYSTEM_PROMPT);
+      expect(args.instructions).toContain(SUMMARY_INSTRUCTION);
+      expect(args.instructions).toContain(
+        '<page n="2">Pengalaman kerja: tiga posisi.</page>',
+      );
+    });
+  });
+
   describe('summary questions', () => {
     const SUMMARY_QUESTION = 'Apa sebenernya inti dari isi PDF tsb?';
 
@@ -489,8 +665,9 @@ describe('POST /api/chat', () => {
       });
     }
 
-    it('samples every page with the summary instruction instead of threshold retrieval', async () => {
+    it('samples every page with the summary instruction for a large document', async () => {
       const chunks = summaryChunks();
+      vi.mocked(getSmallDocumentChunks).mockResolvedValue(null);
       vi.mocked(getSummaryChunks).mockResolvedValue(chunks);
       const supabase = createSupabaseMock([
         { data: documentRow(), error: null },
@@ -502,6 +679,11 @@ describe('POST /api/chat', () => {
       const response = await POST(summaryRequest());
       const sse = await readSseChunks(response);
 
+      expect(getSmallDocumentChunks).toHaveBeenCalledWith(
+        supabase.client,
+        DOCUMENT_ID,
+        8,
+      );
       expect(getSummaryChunks).toHaveBeenCalledWith(
         supabase.client,
         DOCUMENT_ID,
@@ -580,7 +762,8 @@ describe('POST /api/chat', () => {
       });
     });
 
-    it('keeps the factual threshold path for non-summary questions', async () => {
+    it('keeps the factual threshold path for large non-summary documents', async () => {
+      vi.mocked(getSmallDocumentChunks).mockResolvedValue(null);
       const supabase = createSupabaseMock([
         { data: documentRow(), error: null },
         { data: null, error: null },
@@ -590,6 +773,11 @@ describe('POST /api/chat', () => {
 
       await POST(chatRequest()).then((response) => response.text());
 
+      expect(getSmallDocumentChunks).toHaveBeenCalledWith(
+        supabase.client,
+        DOCUMENT_ID,
+        8,
+      );
       expect(retrieveChunks).toHaveBeenCalledWith(supabase.client, {
         documentId: DOCUMENT_ID,
         query: QUESTION,

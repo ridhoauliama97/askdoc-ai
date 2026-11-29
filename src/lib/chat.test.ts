@@ -4,6 +4,7 @@ import {
   SUMMARY_INSTRUCTION,
   SYSTEM_PROMPT,
   buildDocumentContext,
+  buildRetrievalQuery,
   getLastUserText,
   isSummaryQuestion,
   toModelMessages,
@@ -202,6 +203,80 @@ describe('getLastUserText', () => {
     expect(getLastUserText([])).toBe('');
     expect(
       getLastUserText([uiMessage('m1', 'assistant', [textPart('jawaban')])]),
+    ).toBe('');
+  });
+});
+
+describe('buildRetrievalQuery', () => {
+  it('returns the only user message unchanged', () => {
+    const messages: RagUIMessage[] = [
+      uiMessage('m1', 'user', [textPart('Berapa hari cuti menikah?')]),
+    ];
+
+    expect(buildRetrievalQuery(messages)).toBe('Berapa hari cuti menikah?');
+  });
+
+  it('combines the current and previous user messages in chronological order', () => {
+    const messages: RagUIMessage[] = [
+      uiMessage('m1', 'user', [textPart('Berapa hari cuti menikah?')]),
+      uiMessage('m2', 'assistant', [textPart('Lima hari [Halaman 4].')]),
+      uiMessage('m3', 'user', [textPart('Pengalaman kerja hanya 3 saja?')]),
+    ];
+
+    expect(buildRetrievalQuery(messages, 2)).toBe(
+      'Berapa hari cuti menikah? Pengalaman kerja hanya 3 saja?',
+    );
+  });
+
+  it('ignores assistant text and data parts', () => {
+    const messages: RagUIMessage[] = [
+      uiMessage('m1', 'user', [
+        sourcesPart(),
+        textPart('Siapa penandatangannya?'),
+      ]),
+      uiMessage('m2', 'assistant', [
+        sourcesPart(),
+        textPart('Direktur Utama [Halaman 2].'),
+      ]),
+    ];
+
+    expect(buildRetrievalQuery(messages, 2)).toBe('Siapa penandatangannya?');
+  });
+
+  it('caps the query at the last two user messages', () => {
+    const messages: RagUIMessage[] = [
+      uiMessage('m1', 'user', [textPart('pertanyaan pertama')]),
+      uiMessage('m2', 'assistant', [textPart('jawaban pertama')]),
+      uiMessage('m3', 'user', [textPart('pertanyaan kedua')]),
+      uiMessage('m4', 'assistant', [textPart('jawaban kedua')]),
+      uiMessage('m5', 'user', [textPart('pertanyaan ketiga')]),
+    ];
+
+    expect(buildRetrievalQuery(messages, 2)).toBe(
+      'pertanyaan kedua pertanyaan ketiga',
+    );
+  });
+
+  it('normalizes whitespace and drops empty user messages', () => {
+    const messages: RagUIMessage[] = [
+      uiMessage('m1', 'user', [textPart('  Berapa hari  ')]),
+      uiMessage('m2', 'user', [textPart('   ')]),
+      uiMessage('m3', 'user', [textPart(' cuti menikah? ')]),
+    ];
+
+    expect(buildRetrievalQuery(messages, 3)).toBe('Berapa hari cuti menikah?');
+  });
+
+  it('returns an empty string when there is no user message or the cap is zero', () => {
+    expect(buildRetrievalQuery([])).toBe('');
+    expect(
+      buildRetrievalQuery([uiMessage('m1', 'assistant', [textPart('jawaban')])]),
+    ).toBe('');
+    expect(
+      buildRetrievalQuery(
+        [uiMessage('m1', 'user', [textPart('pertanyaan')])],
+        0,
+      ),
     ).toBe('');
   });
 });

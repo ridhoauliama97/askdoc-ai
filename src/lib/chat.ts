@@ -148,6 +148,38 @@ function textOf(parts: RagUIMessage['parts']): string {
     .join('');
 }
 
+/** Number of user messages combined into a retrieval query. */
+export const RETRIEVAL_QUERY_MAX_USER_MESSAGES = 2;
+
+/**
+ * Builds the query used for similarity retrieval from the last
+ * `maxUserMessages` user messages, oldest first. A short follow-up such as
+ * "hanya 3 saja?" carries little signal on its own, so prefixing the previous
+ * question restores the topic. Assistant messages and data parts are ignored.
+ */
+export function buildRetrievalQuery(
+  messages: RagUIMessage[],
+  maxUserMessages: number = RETRIEVAL_QUERY_MAX_USER_MESSAGES,
+): string {
+  if (maxUserMessages <= 0) {
+    return '';
+  }
+
+  const texts: string[] = [];
+
+  for (
+    let index = messages.length - 1;
+    index >= 0 && texts.length < maxUserMessages;
+    index -= 1
+  ) {
+    if (messages[index].role === 'user') {
+      texts.unshift(textOf(messages[index].parts).trim());
+    }
+  }
+
+  return texts.filter((text) => text.length > 0).join(' ');
+}
+
 /**
  * Returns the concatenated text parts of the last user message. Retrieval in
  * phase 1 only uses the newest question; data parts are ignored.

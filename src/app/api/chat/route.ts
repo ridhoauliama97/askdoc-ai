@@ -12,9 +12,11 @@ import {
   CHAT_LIMIT,
   CHAT_WINDOW_SECONDS,
   NOT_FOUND_ANSWER,
+  RETRIEVAL_QUERY_MAX_USER_MESSAGES,
   SUMMARY_INSTRUCTION,
   SYSTEM_PROMPT,
   buildDocumentContext,
+  buildRetrievalQuery,
   getLastUserText,
   isSummaryQuestion,
   toModelMessages,
@@ -34,10 +36,13 @@ import {
   hashIp,
 } from '@/lib/rate-limit';
 import {
+  SMALL_DOCUMENT_MAX_CHUNKS,
   SUMMARY_MAX_CHUNKS,
+  getSmallDocumentChunks,
   getSummaryChunks,
   retrieveChunks,
   toRagSources,
+  type RetrievedChunk,
 } from '@/lib/retrieval';
 import { chatRequestSchema } from '@/lib/schemas';
 import { assertSameOrigin } from '@/lib/security';
@@ -118,17 +123,36 @@ export async function POST(request: NextRequest) {
 
     const question = getLastUserText(input.messages);
     const summary = isSummaryQuestion(question);
-    // A summary asks about the whole document, so its best similarity often
-    // sits just below the calibrated threshold. Sample the document's chunks
-    // directly for those questions and keep the threshold path for facts.
-    const chunks = summary
-      ? await getSummaryChunks(supabase, documentId, SUMMARY_MAX_CHUNKS)
-      : await retrieveChunks(supabase, {
-          documentId,
-          query: question,
-          matchCount: env.MATCH_COUNT,
-          threshold: env.MATCH_THRESHOLD,
-        });
+    // A short document fits entirely in the prompt. Answering from all its
+    // chunks avoids embedding a follow-up that may fall below the threshold.
+    const smallChunks = await getSmallDocumentChunks(
+      supabase,
+      documentId,
+      SMALL_DOCUMENT_MAX_CHUNKS,
+    );
+    // Summaries ask about the whole document, so their best similarity often
+    // sits just below the calibrated threshold; larger documents are sampled.
+    // Factual questions on larger documents keep the threshold path, using the
+    // last two user messages so a follow-up keeps its conversational context.
+    let chunks: RetrievedChunk[];
+
+    if (summary) {
+      chunks =
+        smallChunks ??
+        (await getSummaryChunks(supabase, documentId, SUMMARY_MAX_CHUNKS));
+    } else if (smallChunks !== null) {
+      chunks = smallChunks;
+    } else {
+      chunks = await retrieveChunks(supabase, {
+        documentId,
+        query: buildRetrievalQuery(
+          input.messages,
+          RETRIEVAL_QUERY_MAX_USER_MESSAGES,
+        ),
+        matchCount: env.MATCH_COUNT,
+        threshold: env.MATCH_THRESHOLD,
+      });
+    }
 
     const sources = toRagSources(chunks);
     // Citation markers may only name pages from the retrieval result

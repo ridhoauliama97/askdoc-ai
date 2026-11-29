@@ -10,6 +10,12 @@ export const MAX_EXCERPT_LENGTH = 300;
 /** Number of chunks sampled for a whole-document summary question. */
 export const SUMMARY_MAX_CHUNKS = 12;
 
+/**
+ * Largest document answered in full. When a document has at most this many
+ * chunks, the whole document fits in the prompt and no retrieval is needed.
+ */
+export const SMALL_DOCUMENT_MAX_CHUNKS = 8;
+
 export type RetrievedChunk = {
   chunkId: number;
   page: number;
@@ -65,6 +71,44 @@ export async function retrieveChunks(
     page: row.page_number,
     content: row.content,
     similarity: row.similarity,
+  }));
+}
+
+/**
+ * Returns every chunk of a short document, or `null` when the document is too
+ * large for the full-context path. A follow-up question is often too short to
+ * clear the similarity threshold on its own, so small documents skip
+ * embeddings entirely. Reads `maxChunks + 1` rows to classify the document
+ * without a separate count query; chunks carry `similarity: 0` because no
+ * similarity was computed.
+ */
+export async function getSmallDocumentChunks(
+  supabase: SupabaseClient<Database>,
+  documentId: string,
+  maxChunks: number = SMALL_DOCUMENT_MAX_CHUNKS,
+): Promise<RetrievedChunk[] | null> {
+  const { data, error } = await supabase
+    .from('rag_chunks')
+    .select('id, page_number, content')
+    .eq('document_id', documentId)
+    .order('chunk_index', { ascending: true })
+    .limit(maxChunks + 1);
+
+  if (error) {
+    throw new AppError('INTERNAL_ERROR', 500, INTERNAL_ERROR_MESSAGE);
+  }
+
+  const rows = data ?? [];
+
+  if (rows.length > maxChunks) {
+    return null;
+  }
+
+  return rows.map((row) => ({
+    chunkId: row.id,
+    page: row.page_number,
+    content: row.content,
+    similarity: 0,
   }));
 }
 
