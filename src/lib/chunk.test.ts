@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
+import { describe, expect, it, vi } from 'vitest';
 import type { ErrorCode } from '@/lib/errors';
 import { AppError } from '@/lib/errors';
 import {
@@ -215,6 +216,35 @@ describe('chunkPages', () => {
     expect(error.message).toBe(
       'Dokumen menghasilkan lebih dari 2 chunk. Pecah PDF menjadi beberapa file.',
     );
+  });
+
+  it('rejects a huge page before invoking the splitter', async () => {
+    const maxChunks = 5;
+    const chunkSize = 100;
+    const chunkOverlap = 20;
+    const hugeText = 'a'.repeat(
+      maxChunks * (chunkSize + chunkOverlap) * 2 + 1,
+    );
+    const splitSpy = vi.spyOn(
+      RecursiveCharacterTextSplitter.prototype,
+      'splitText',
+    );
+
+    try {
+      const error = await expectAppError(
+        chunkPages([{ pageNumber: 1, text: hugeText }], {
+          maxChunks,
+          chunkSize,
+          chunkOverlap,
+        }),
+        'PDF_TOO_MANY_CHUNKS',
+      );
+
+      expect(error.message).toBe(pdfTooManyChunksMessage(maxChunks));
+      expect(splitSpy).not.toHaveBeenCalled();
+    } finally {
+      splitSpy.mockRestore();
+    }
   });
 
   it('returns no chunks for an empty document', async () => {

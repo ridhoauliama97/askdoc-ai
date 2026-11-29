@@ -107,6 +107,25 @@ async function destroyPdf(
   }
 }
 
+/**
+ * Opens the document under the same timeout policy as text extraction. If the
+ * deadline fires first, the still-running open is kept observed so its loading
+ * task is destroyed when the open eventually resolves.
+ */
+async function openPdfDocument(
+  bytes: Uint8Array,
+  timeoutMs: number,
+): Promise<Awaited<ReturnType<typeof getDocumentProxy>>> {
+  const opening = getDocumentProxy(new Uint8Array(bytes));
+
+  try {
+    return await withTimeout(opening, timeoutMs, invalidPdfError);
+  } catch (error) {
+    void opening.then(destroyPdf).catch(() => {});
+    throw error;
+  }
+}
+
 export async function extractPdfPages(
   bytes: Uint8Array,
   opts: PdfExtractionOptions,
@@ -118,8 +137,12 @@ export async function extractPdfPages(
   let pdf: Awaited<ReturnType<typeof getDocumentProxy>>;
 
   try {
-    pdf = await getDocumentProxy(new Uint8Array(bytes));
-  } catch {
+    pdf = await openPdfDocument(bytes, timeoutMs);
+  } catch (error) {
+    if (error instanceof AppError) {
+      throw error;
+    }
+
     throw invalidPdfError();
   }
 

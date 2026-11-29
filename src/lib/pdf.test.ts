@@ -277,6 +277,57 @@ describe('extractPdfPages', () => {
     expect(tracker.destroySpy).toHaveBeenCalledTimes(1);
   });
 
+  it('destroys the loading task when the open finishes after the timeout', async () => {
+    const destroy = vi.fn().mockResolvedValue(undefined);
+    let resolveOpen!: (
+      pdf: Awaited<ReturnType<typeof getDocumentProxy>>,
+    ) => void;
+    const opening = new Promise<Awaited<ReturnType<typeof getDocumentProxy>>>(
+      (resolve) => {
+        resolveOpen = resolve;
+      },
+    );
+
+    vi.mocked(getDocumentProxy).mockReturnValueOnce(opening);
+
+    const startedAt = Date.now();
+    const error = await expectAppError(
+      extractPdfPages(new TextEncoder().encode('%PDF-1.7\ndelayed'), {
+        maxPages: 10,
+        timeoutMs: 25,
+      }),
+      'PDF_INVALID',
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(error.message).toBe(PDF_INVALID_MESSAGE);
+    expect(elapsedMs).toBeLessThan(1_000);
+
+    resolveOpen({
+      loadingTask: { destroy },
+    } as unknown as Awaited<ReturnType<typeof getDocumentProxy>>);
+
+    await vi.waitFor(() => expect(destroy).toHaveBeenCalledTimes(1));
+  });
+
+  it('rejects promptly when opening the PDF never settles', async () => {
+    vi.mocked(getDocumentProxy).mockReturnValueOnce(
+      new Promise<Awaited<ReturnType<typeof getDocumentProxy>>>(() => {}),
+    );
+
+    const startedAt = Date.now();
+
+    await expectAppError(
+      extractPdfPages(new TextEncoder().encode('%PDF-1.7\nhung'), {
+        maxPages: 10,
+        timeoutMs: 25,
+      }),
+      'PDF_INVALID',
+    );
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
   it('destroys the loading task and rejects promptly on timeout', async () => {
     const tracker = trackLoadingTaskDestroy();
     vi.mocked(extractText).mockImplementationOnce(

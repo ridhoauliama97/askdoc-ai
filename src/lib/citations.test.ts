@@ -4,6 +4,7 @@ import {
   createCitationSanitizer,
   createCitationTransform,
   extractCitationPages,
+  MAX_CITATION_RANGE,
   sanitizeCitations,
 } from './citations';
 
@@ -72,6 +73,38 @@ describe('sanitizeCitations', () => {
 
   it('removes markers naming pages outside a range expansion', () => {
     expect(sanitizeCitations('[Halaman 4-6]', new Set([4, 6]))).toBe('');
+  });
+
+  it('drops an absurd range without expanding it', () => {
+    const startedAt = Date.now();
+
+    expect(sanitizeCitations('[Halaman 1-1000000000]', new Set([4]))).toBe('');
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it('rejects a range wider than MAX_CITATION_RANGE or descending', () => {
+    expect(MAX_CITATION_RANGE).toBe(100);
+    expect(sanitizeCitations('[Halaman 1-102]', new Set([1, 102]))).toBe('');
+    expect(sanitizeCitations('[Halaman 5-4]', new Set([4, 5]))).toBe('');
+  });
+
+  it('keeps a range exactly at MAX_CITATION_RANGE', () => {
+    const allowed = new Set(
+      Array.from({ length: MAX_CITATION_RANGE + 1 }, (_, index) => index + 1),
+    );
+
+    expect(
+      sanitizeCitations(
+        `[Halaman 1-${1 + MAX_CITATION_RANGE}]`,
+        allowed,
+      ),
+    ).toBe(`[Halaman 1-${1 + MAX_CITATION_RANGE}]`);
+  });
+
+  it('drops a marker with one invalid range even when it has a valid page', () => {
+    expect(
+      sanitizeCitations('[Halaman 4, 1-1000000000]', new Set([4])),
+    ).toBe('');
   });
 });
 
@@ -232,5 +265,24 @@ describe('extractCitationPages', () => {
 
   it('returns empty array when there are no markers', () => {
     expect(extractCitationPages('tidak ada sitasi')).toEqual([]);
+  });
+
+  it('skips an absurd range without expanding it', () => {
+    const startedAt = Date.now();
+
+    expect(extractCitationPages('[Halaman 1-1000000000]')).toEqual([]);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it('still expands a bounded valid range', () => {
+    expect(extractCitationPages('[Halaman 4-5]')).toEqual([4, 5]);
+  });
+
+  it('skips a whole marker containing an invalid range', () => {
+    expect(extractCitationPages('[Halaman 4, 1-1000000000]')).toEqual([]);
+  });
+
+  it('skips a descending range', () => {
+    expect(extractCitationPages('[Halaman 5-4]')).toEqual([]);
   });
 });

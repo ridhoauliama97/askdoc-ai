@@ -13,14 +13,27 @@ import type { TextStreamPart, ToolSet } from 'ai';
 const MARKER_RE = /\[Halaman\s+([0-9]+(?:\s*(?:,|-)\s*[0-9]+)*)\]/gi;
 const MARKER_AT_START_RE = /^\[Halaman\s+([0-9]+(?:\s*(?:,|-)\s*[0-9]+)*)\]/i;
 
+/**
+ * Largest `hi - lo` a `[Halaman lo-hi]` range may span. The app caps documents
+ * at 100 pages, so anything wider cannot name a real page and is treated as
+ * invalid. The bound also stops a hostile marker such as
+ * `[Halaman 1-1000000000]` from allocating a billion-element array.
+ */
+export const MAX_CITATION_RANGE = 100;
+
 const WORD = 'halaman';
 
 function isWsChar(ch: string): boolean {
   return /\s/.test(ch);
 }
 
-/** Ordered page numbers named by a marker's captured group; ranges are expanded. */
-function pagesInGroup(group: string): number[] {
+/**
+ * Ordered page numbers named by a marker's captured group; ranges are
+ * expanded. Returns `null` when a range is invalid (descending or wider than
+ * `MAX_CITATION_RANGE`) so the caller can drop the whole marker without
+ * allocating the expansion.
+ */
+function pagesInGroup(group: string): number[] | null {
   const pages: number[] = [];
   const n = group.length;
   let i = 0;
@@ -53,10 +66,15 @@ function pagesInGroup(group: string): number[] {
       i++;
       skipWs();
       const next = readNum();
-      const lo = Math.min(cur, next);
-      const hi = Math.max(cur, next);
-      for (let p = lo; p <= hi; p++) {
-        if (p !== cur) pages.push(p);
+      const span = next - cur;
+
+      // `!(...)` also rejects NaN from huge numeric literals.
+      if (!(span >= 0 && span <= MAX_CITATION_RANGE)) {
+        return null;
+      }
+
+      for (let p = cur + 1; p <= next; p++) {
+        pages.push(p);
       }
       cur = next;
     } else {
@@ -69,7 +87,11 @@ function pagesInGroup(group: string): number[] {
 
 function keepMarker(group: string, allowedPages: ReadonlySet<number>): boolean {
   const pages = pagesInGroup(group);
-  return pages.length > 0 && pages.every((p) => allowedPages.has(p));
+  return (
+    pages !== null &&
+    pages.length > 0 &&
+    pages.every((p) => allowedPages.has(p))
+  );
 }
 
 export function sanitizeCitations(text: string, allowedPages: ReadonlySet<number>): string {
@@ -82,7 +104,15 @@ export function extractCitationPages(text: string): number[] {
   const out: number[] = [];
   const seen = new Set<number>();
   for (const m of text.matchAll(MARKER_RE)) {
-    for (const p of pagesInGroup(m[1])) {
+    const pages = pagesInGroup(m[1]);
+
+    // A marker with an invalid range is dropped as a whole; no pages are
+    // extracted from it.
+    if (pages === null) {
+      continue;
+    }
+
+    for (const p of pages) {
       if (!seen.has(p)) {
         seen.add(p);
         out.push(p);

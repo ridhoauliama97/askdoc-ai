@@ -55,9 +55,19 @@ export async function chunkPages(
     separators: CHUNK_SEPARATORS,
   });
 
+  // A page longer than this cannot fit within `maxChunks` even under ideal
+  // packing (the factor of 2 leaves room for separator/overlap overhead).
+  // Reject before `splitText` so one hostile page cannot allocate a huge
+  // chunk array.
+  const maxPageCharacters = maxChunks * (chunkSize + chunkOverlap) * 2;
+
   const chunks: DocumentChunk[] = [];
 
   for (const page of pages) {
+    if (page.text.length > maxPageCharacters) {
+      throw tooManyChunksError(maxChunks);
+    }
+
     const pieces = await splitter.splitText(page.text);
 
     for (const piece of pieces) {
