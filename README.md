@@ -1,47 +1,447 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Ask Doc AI
 
-## Getting Started
+Ask Doc AI is a portfolio demo for question answering over PDF documents. A visitor uploads a PDF, asks a question in natural language, and gets a streamed answer that is grounded only in that document. Answers include clickable page citations that open the PDF at the cited page.
 
-First, run the development server:
+The app is a single-tenant demo with **no login**. Each browser gets an anonymous session via an `httpOnly` cookie, and every document, chunk, message, and stored file expires after **24 hours**.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+> **Deployment status:** this repository is deploy-ready, but no production deployment was performed from this workspace. There is no deployed URL to try. See [Verification status](#verification-status).
+
+## Overview
+
+- **Upload:** the browser requests a signed upload URL from the Next.js API, then uploads the PDF directly to a private Supabase Storage bucket. File bytes do not pass through Vercel's request-body limit.
+- **Ingestion:** extraction, chunking, and embedding run in resumable phases. Chunks are written first with `embedding = NULL`; later ingest calls embed the remaining batches, so closing the tab does not lose progress.
+- **Answering:** the question is embedded, the top matching chunks are retrieved with pgvector, and Gemini streams an answer constrained to those chunks. Citation markers are validated against the retrieved page metadata before they are streamed or saved.
+- **Retention:** document access is gated by `expires_at` (24 hours). A daily Vercel Cron removes expired rows and files from Storage, and an hourly `pg_cron` job removes uploads that never completed.
+- **Stack:** Next.js 16 App Router, TypeScript, Tailwind CSS + shadcn/ui, Vercel AI SDK with Google Gemini, Supabase Postgres + pgvector + Storage, `unpdf` for extraction, and `react-pdf` for the viewer.
+
+## Features
+
+- Drag-and-drop PDF upload with server-side size, page, chunk, document-count, and quota checks.
+- Two-phase, resumable ingestion with visible status (`parsing`, `embedding`, `ready`, `failed`).
+- Retrieval-augmented chat with streaming responses and a friendly "not found in document" answer when retrieval is empty.
+- Page citations in the form `[Halaman N]`; only pages returned by retrieval are allowed, and invalid markers are removed before streaming and persistence.
+- Click a source chip to open the PDF preview at that page.
+- One chat thread per document, persisted for the lifetime of the document.
+- Remaining-time indicators, expiry states, and document deletion in the UI.
+- Per-IP rate limits and global daily quotas backed by Postgres (no in-memory counters).
+- No OCR.
+
+## Demo limits
+
+| Limit | Value |
+| --- | --- |
+| Document lifetime | 24 hours from row creation |
+| Active documents per anonymous session | 5 |
+| PDF file size | 15 MB |
+| PDF pages | 100 |
+| Chunks per document | 300 |
+| Retrieval depth | Top 5 chunks, cosine threshold `0.35` by default |
+| Supported format | PDF with selectable text only |
+| OCR | Not supported |
+| Chat scope | One document per thread; no cross-document chat |
+
+Global demo quotas (all configurable through environment variables):
+
+- 50 uploads per day
+- 1,000 ingest batches per day
+- 300 chats per day
+- 500 MB of active storage
+
+Per-IP limits: signed upload URL 10 per 10 minutes, ingest 60 per minute, chat 12 per minute, signed file URL 30 per minute. IP addresses are hashed with `RATE_LIMIT_SALT`; raw IPs are not stored.
+
+The anonymous session cookie lives for 7 days for UI continuity, but documents and messages still expire after 24 hours. Clearing cookies or using another browser loses access to the previous session; there is no account recovery.
+
+## Architecture
+
+```text
+┌──────────────┐        ┌───────────────────────────────┐
+│   Browser    │        │  Next.js API routes           │
+│  React UI    │ ─────► │  /api/documents               │
+│              │ ◄───── │  /api/documents/:id/ingest    │
+│              │ stream │  /api/chat                    │
+│              │        │  /api/cron/cleanup            │
+└──────┬───────┘        └───────┬───────────────┬───────┘
+       │                        │               │
+       │ signed upload          │ service role  │ API key
+       ▼                        ▼               ▼
+┌─────────────────┐    ┌────────────────┐  ┌──────────────┐
+│ Supabase Storage│    │ Supabase       │  │ Gemini API   │
+│ private bucket  │    │ Postgres +     │  │ embeddings   │
+│ rag-documents   │    │ pgvector       │  │ + chat       │
+└─────────────────┘    └────────────────┘  └──────────────┘
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### Ingestion flow
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. `POST /api/documents` creates a `rag_documents` row (`awaiting_upload`) and returns a signed upload URL plus token.
+2. The browser uploads the PDF directly to the private `rag-documents` bucket under `<session-id>/<document-id>.pdf`.
+3. `POST /api/documents/:id/ingest` downloads the file with the service role, validates the PDF, extracts text per page, chunks page-by-page, and inserts chunks.
+4. Subsequent ingest calls embed unembedded chunks in batches until the document is `ready`.
+5. A failed PDF gets a stored error code/message; transient calls can be retried and resume where they stopped.
 
-## Kalibrasi Threshold Retrieval
+### Chat flow
 
-`MATCH_THRESHOLD` (default `0.35`) dikalibrasi dengan data, bukan ditebak:
+1. The client posts the document id and message history to `POST /api/chat`.
+2. The server verifies session ownership and `ready` status, applies rate limits and quotas, embeds the question with `RETRIEVAL_QUERY`, and retrieves top-5 chunks.
+3. Gemini streams an answer using only the retrieved context. If nothing matches, the app streams a canned answer without calling the model.
+4. `[Halaman N]` markers are kept only when every referenced page is in the retrieval result. Structured sources are sent separately and drive the clickable citation chips.
 
-1. Upload fixture `scripts/fixtures/peraturan-perusahaan.pdf` (dokumen fiktif, 12 halaman) lewat UI, tunggu status "Siap ditanya", salin document id-nya.
-2. Jalankan:
+### Cleanup
+
+- **Daily Vercel Cron:** `GET /api/cron/cleanup` removes expired documents and their Storage objects, sweeps orphaned bucket objects, deletes old rate-limit rows, and removes empty sessions. It requires `Authorization: Bearer <CRON_SECRET>`.
+- **Hourly `pg_cron`:** deletes `awaiting_upload` rows older than one hour that never produced a file.
+- Expired documents are also hidden and lazily cleaned when a session lists its documents.
+
+### API routes
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/documents` | List the current session's active documents |
+| `POST` | `/api/documents` | Create a document row and signed upload URL |
+| `GET` | `/api/documents/:id` | Read one owned document |
+| `DELETE` | `/api/documents/:id` | Delete an owned document and its file |
+| `POST` | `/api/documents/:id/upload-url` | Reissue a signed upload URL |
+| `POST` | `/api/documents/:id/ingest` | Parse, chunk, or embed the next batch |
+| `POST` | `/api/documents/:id/file-url` | Issue a 5-minute signed download URL |
+| `GET` | `/api/documents/:id/messages` | Read the document's chat history |
+| `POST` | `/api/chat` | Retrieve context and stream an answer |
+| `GET` | `/api/cron/cleanup` | Daily retention cleanup (secret required) |
+
+## Prerequisites
+
+- **Node.js 22** (the repo requires `>=22`; newer LTS versions also work).
+- **pnpm 12** (`package.json` pins `pnpm@12.18.0`; run `corepack enable` if pnpm is not installed).
+- A **Supabase project**. This repo targets project ref `cdkdzfbmaandnrncalmx`. If you use your own project, substitute its ref and URL in the steps below.
+- A **Google Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey).
+- Optional: the [Supabase CLI](https://supabase.com/docs/guides/cli) for migrations and type generation.
+- Optional: the Supabase MCP server for agent-assisted migration application.
+
+## Local setup
+
+```bash
+corepack enable
+pnpm install
+cp .env.example .env.local
+# Windows PowerShell: Copy-Item .env.example .env.local
+```
+
+Fill in `.env.local` with real values (see [Environment variables](#environment-variables)). `.env.local` is gitignored; never commit real secrets.
+
+```bash
+pnpm dev
+```
+
+Open <http://localhost:3000>. `predev` copies the pdf.js worker to `public/pdf.worker.min.mjs`; the file is generated and gitignored.
+
+Before pushing, run the same checks as CI:
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+## Environment variables
+
+`.env.example` is the source of truth for variable names and defaults. `src/lib/env.ts` validates server environment variables with Zod; missing required secrets fail fast instead of falling back silently.
+
+### Required
+
+| Variable | Description |
+| --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL, e.g. `https://<project-ref>.supabase.co` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Publishable/anon key. Browser-safe; used for signed uploads. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Service role key. **Server only**; never expose it to the browser. |
+| `GEMINI_API_KEY` | Google Gemini API key. **Server only**. |
+| `RATE_LIMIT_SALT` | Random string used to hash client IPs for rate limits. Generate with `openssl rand -hex 32`. |
+| `CRON_SECRET` | Shared secret for `Authorization: Bearer ...` on `/api/cron/cleanup`. Generate with `openssl rand -hex 32`. |
+
+### Optional server constants
+
+All values below have defaults in `src/lib/env.ts`; override only when you have a reason.
+
+| Variable | Default |
+| --- | --- |
+| `GEMINI_CHAT_MODEL` | `gemini-3.5-flash-lite` |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` |
+| `DOC_TTL_HOURS` | `24` |
+| `MAX_PDF_BYTES` | `15728640` (15 MB) |
+| `MAX_PDF_PAGES` | `100` |
+| `MAX_CHUNKS_PER_DOC` | `300` |
+| `MAX_DOCS_PER_SESSION` | `5` |
+| `INGEST_BATCH_SIZE` | `16` |
+| `EMBEDDING_DIMENSIONS` | `768` |
+| `MATCH_COUNT` | `5` |
+| `MATCH_THRESHOLD` | `0.35` |
+| `CHAT_HISTORY_MESSAGES` | `6` |
+| `GLOBAL_DAILY_UPLOADS` | `50` |
+| `GLOBAL_DAILY_INGEST_BATCHES` | `1000` |
+| `GLOBAL_DAILY_CHATS` | `300` |
+| `GLOBAL_ACTIVE_STORAGE_BYTES` | `524288000` (500 MB) |
+
+Do not add a `NEXT_PUBLIC_` prefix to the service role key, Gemini key, rate-limit salt, or cron secret.
+
+## Supabase setup
+
+### 1. Get the project keys
+
+In the Supabase dashboard, open **Project Settings → API** and copy:
+
+- Project URL → `NEXT_PUBLIC_SUPABASE_URL`
+- Publishable/anon key → `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- Service role key → `SUPABASE_SERVICE_ROLE_KEY`
+
+The service role key bypasses RLS. Store it only in `.env.local` and in server-side Vercel environment variables.
+
+### 2. Verify the MCP target before any migration
+
+If you use the Supabase MCP server, call `get_project_url` and confirm it returns:
+
+```text
+https://cdkdzfbmaandnrncalmx.supabase.co
+```
+
+Do this **before every** `apply_migration`. If the URL is different, stop and reconnect the MCP server to the correct project. Migrations must never be applied to an unrelated project.
+
+### 3. Enable extensions if needed
+
+The migrations run:
+
+```sql
+create extension if not exists vector with schema extensions;
+create extension if not exists pg_cron;
+```
+
+On a fresh hosted Supabase project, both extensions are normally available. If the migration reports that an extension is unavailable, open **Database → Extensions** in the dashboard, enable `vector` (install into the `extensions` schema) and `pg_cron`, then apply the migration again.
+
+### 4. Verify the database objects
+
+Run these read-only checks in the SQL editor:
+
+```sql
+-- Both rows should be present.
+select extname, extversion
+from pg_extension
+where extname in ('vector', 'pg_cron');
+
+-- All five rag_* tables should have rowsecurity = true.
+select tablename, rowsecurity
+from pg_tables
+where schemaname = 'public' and tablename like 'rag_%'
+order by tablename;
+
+-- Expect zero rows: RLS is enabled with no policies (service role only).
+select *
+from pg_policies
+where schemaname = 'public' and tablename like 'rag_%';
+
+-- Private bucket, 15 MB, PDF only.
+select id, public, file_size_limit, allowed_mime_types
+from storage.buckets
+where id = 'rag-documents';
+
+-- Hourly orphan cleanup job should be active.
+select jobname, schedule, active
+from cron.job
+where jobname = 'rag-cleanup-awaiting-upload';
+```
+
+Expected: `vector` and `pg_cron` installed; five `rag_*` tables with RLS enabled; no policies; bucket `rag-documents` private with `file_size_limit = 15728640` and `allowed_mime_types = {application/pdf}`; cron job schedule `0 * * * *`, active `true`.
+
+### 5. Generate TypeScript types
+
+The generated types are committed at `src/lib/database.types.ts`. After any schema change, regenerate them from the target project.
+
+With the Supabase MCP server, call `generate_typescript_types` and save the output to `src/lib/database.types.ts`.
+
+With the Supabase CLI:
+
+```bash
+supabase login
+supabase gen types typescript --project-id cdkdzfbmaandnrncalmx > src/lib/database.types.ts
+```
+
+Do not hand-edit the generated file.
+
+## Migrations
+
+The migration files are:
+
+```text
+supabase/migrations/202611220001_rag_schema.sql
+supabase/migrations/202611220002_rag_functions.sql
+supabase/migrations/202611220003_rag_hardening.sql
+```
+
+They create the `rag_*` schema, indexes (including HNSW), RPC functions, private Storage bucket, grants/revokes, and the hourly `pg_cron` job.
+
+### Applied history on `cdkdzfbmaandnrncalmx`
+
+This project was migrated through the Supabase MCP server. MCP records the server-side timestamp as the version, so the history differs from the local filename prefixes:
+
+| Local file | Recorded version | Name |
+| --- | --- | --- |
+| `202611220001_rag_schema.sql` | `20261122032316` | `rag_schema` |
+| `202611220002_rag_functions.sql` | `20261122032326` | `rag_functions` |
+| `202611220003_rag_hardening.sql` | `20261122034040` | `rag_hardening` |
+
+These three migrations are already applied. Do not run them again on this project just to "verify" the setup; use the SQL checks above.
+
+### Applying to a fresh project or branch
+
+Apply in order. With MCP, read each file and call `apply_migration` with a snake_case name and the file contents as `query`:
+
+```text
+apply_migration({ name: "rag_schema",    query: "<contents of 202611220001_rag_schema.sql>" })
+apply_migration({ name: "rag_functions", query: "<contents of 202611220002_rag_functions.sql>" })
+apply_migration({ name: "rag_hardening", query: "<contents of 202611220003_rag_hardening.sql>" })
+```
+
+Verify `get_project_url` immediately before each call.
+
+With the Supabase CLI, link the project and push the files:
+
+```bash
+supabase link --project-ref cdkdzfbmaandnrncalmx
+supabase db push
+```
+
+**Do not mix histories casually.** The CLI records the local filename prefixes (`202611220001`, etc.), while MCP recorded server timestamps (`20261122032316`, etc.). If a database was migrated by MCP, use MCP to apply follow-up migrations or reconcile the history first; a `supabase db push` may otherwise report drift or try to reapply files.
+
+**Migration 003 is not replay-safe.** It renames `rg_set_updated_at` to `rag_set_updated_at`; running it a second time fails because the old name no longer exists. Apply 003 exactly once. For later changes, create a new migration instead of editing or replaying applied history.
+
+## Vercel deployment
+
+1. Push the repository to GitHub and import it into Vercel as a **Next.js** project.
+2. Select **Node.js 22**.
+3. Set the install command to `pnpm install --frozen-lockfile` and the build command to `pnpm build`. `prebuild` copies the pdf.js worker into `public/`.
+4. Add the environment variables from [Environment variables](#environment-variables) to Production (and Preview if you use preview deployments):
+   - `NEXT_PUBLIC_SUPABASE_URL`
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - `SUPABASE_SERVICE_ROLE_KEY` (secret, server only)
+   - `GEMINI_API_KEY` (secret, server only)
+   - `RATE_LIMIT_SALT` (secret)
+   - `CRON_SECRET` (secret)
+5. Keep `vercel.json` in the repository root. It registers the daily cleanup cron:
+
+   ```json
+   {
+     "crons": [{ "path": "/api/cron/cleanup", "schedule": "0 3 * * *" }]
+   }
+   ```
+
+6. Deploy. Vercel Cron runs at 03:00 UTC on the schedule above and sends `Authorization: Bearer <CRON_SECRET>`. The Hobby plan allows cron jobs only once per day, which matches this schedule. The cleanup route returns 401 without the header.
+7. The ingest route exports `maxDuration = 60`. This is within Vercel's limit for the Node.js runtime (Hobby supports up to 300 seconds).
+
+### Smoke test after deploying
+
+Use the deployment URL from Vercel; no URL is committed in this repository.
+
+1. Open the deployment and upload `scripts/fixtures/peraturan-perusahaan.pdf`.
+2. Wait until the document status shows **Siap ditanya** (`ready`).
+3. Ask: `Berapa hari cuti menikah?` The expected grounded answer is 3 working days with a citation to page 4.
+4. Click the citation chip and confirm the PDF preview opens at page 4.
+5. Delete the document and confirm it disappears from the sidebar.
+6. Trigger cleanup manually (substitute your deployment host):
+
+   ```bash
+   curl -i \
+     -H "Authorization: Bearer $CRON_SECRET" \
+     https://<your-deployment>/api/cron/cleanup
+   ```
+
+   A successful response is JSON with `deleted`, `failed`, and `orphansDeleted` counts.
+
+## Calibration
+
+`MATCH_THRESHOLD` defaults to `0.35`. Calibrate it against the synthetic fixture instead of guessing.
+
+1. Upload `scripts/fixtures/peraturan-perusahaan.pdf` through the local UI.
+2. Wait until the document shows **Siap ditanya** (`ready`) and copy its UUID. You can query it:
+
+   ```sql
+   select id, file_name, status, created_at
+   from public.rag_documents
+   order by created_at desc
+   limit 5;
+   ```
+
+3. Run the calibration script:
+
    ```bash
    pnpm calibrate --document-id <uuid>
    ```
-3. Script mencetak tabel per threshold (hit@5, MRR, false positive) dan rekomendasi satu baris. Script hanya membaca `.env.local` dan tidak pernah menulis env; salin nilai rekomendasi ke `MATCH_THRESHOLD` secara manual.
 
-Nilai terkalibrasi saat ini: **belum ada** — kalibrasi live belum dijalankan terhadap proyek Supabase (env lokal belum tersedia), jadi default `0.35` tetap berlaku.
+   Optionally test a custom threshold list:
 
-## Learn More
+   ```bash
+   pnpm calibrate --document-id <uuid> --thresholds 0.2,0.3,0.35,0.4
+   ```
 
-To learn more about Next.js, take a look at the following resources:
+4. The script loads `.env.local` read-only, runs the 14 cases in `scripts/fixtures/retrieval-cases.json` (8 answerable, 6 without an answer), and prints hit@5, MRR, false-positive counts, and a one-line recommendation. It never writes environment files.
+5. Record the chosen threshold in `MATCH_THRESHOLD` (`.env.local` and Vercel), then restart or redeploy.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+**Current calibrated value: none.** Live calibration has not been run in this workspace because there is no `.env.local` or configured Supabase/Gemini credentials here. The default `0.35` remains in effect.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Troubleshooting
 
-## Deploy on Vercel
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `PDF_NO_TEXT` / "PDF ini tidak mengandung teks ... OCR belum didukung." | Scanned or image-only PDF. | Upload a PDF with selectable text, or OCR it externally first. OCR is intentionally out of scope. |
+| `PDF_TOO_MANY_PAGES` | More than 100 pages. | Split the PDF before uploading. The limit is `MAX_PDF_PAGES` (default 100). |
+| `PDF_TOO_MANY_CHUNKS` | More than 300 chunks after chunking. | Split the PDF into smaller files. The limit is `MAX_CHUNKS_PER_DOC` (default 300). |
+| `FILE_TOO_LARGE` | File exceeds 15 MB. | Compress or split the PDF. The bucket and API both enforce 15 MB. |
+| `AI_RATE_LIMITED` / "Layanan AI sedang sibuk ..." or HTTP 429 | Gemini quota or rate limit. | Check the Gemini API quota/billing for the key, wait, and retry. Embedding calls retry transient 429s; chat streams a friendly error. |
+| PDF preview 404s for `/pdf.worker.min.mjs`, or the viewer stays blank | pdf.js worker missing from `public/`. | Run `pnpm copy:pdf-worker`, confirm `public/pdf.worker.min.mjs` exists, then rebuild/redeploy and hard-refresh the browser. `predev` and `prebuild` normally do this automatically. |
+| `pg_cron` extension missing, migration error, or cleanup job absent | Extension not enabled on the project. | Enable `pg_cron` under **Database → Extensions**, then re-apply the schema migration/job. Verify with the `cron.job` query above. |
+| Storage returns 400/403 "expired" for a PDF or upload | Signed URL expired. Download URLs last 5 minutes; upload URLs are short-lived. | Reopen the preview to request a fresh download URL, or retry the upload so the client requests a new signed upload URL. |
+| MCP migration lands on the wrong project | MCP session is connected to another project. | Stop. Run `get_project_url` and require `https://cdkdzfbmaandnrncalmx.supabase.co` before retrying. Never continue if the URL differs. |
+| `/api/cron/cleanup` returns 401 | Missing or wrong `CRON_SECRET`. | Send `Authorization: Bearer <CRON_SECRET>` and ensure the same value is set in the environment. Vercel adds this header automatically for cron invocations when `CRON_SECRET` is configured. |
+| App fails fast with a Zod environment error | Missing or invalid required variable. | Compare `.env.local` with `.env.example`; fill every required secret. |
+| `DOC_LIMIT_REACHED` | Five active documents in this session. | Delete a document or wait for the 24-hour expiry. |
+| `GLOBAL_LIMIT_REACHED` / "Kuota demo hari ini sudah habis." | Global daily or storage quota exhausted. | Wait until the next UTC day, delete documents to free storage, or raise the relevant `GLOBAL_*` variable if you operate the demo. |
+| `DOC_EXPIRED` / 410 | The document passed its 24-hour expiry. | Upload it again. Expired rows and files are cleaned up automatically. |
+| `UPLOAD_NOT_FOUND` / "Upload belum selesai ..." | The browser did not finish uploading before ingest was called. | Retry the upload; the client can request a new signed upload URL. |
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Security and limitations
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- **Service role is server-only.** `SUPABASE_SERVICE_ROLE_KEY` is validated in `src/lib/env.ts` and used only through server modules. It is never prefixed with `NEXT_PUBLIC_` and never sent to the browser.
+- **RLS is enabled on every `rag_*` table with no policies.** `anon` and `authenticated` have no table grants, so a leaked publishable key still cannot read application data. All data access goes through API routes using the service role after checking session ownership.
+- **Anonymous sessions.** The session is a random UUID in an `httpOnly`, `SameSite=Lax` cookie, marked `Secure` in production. Every document, message, upload URL, and file URL query includes the session id, so one visitor cannot read another's documents.
+- **Private storage and short-lived URLs.** The `rag-documents` bucket is private. Uploads use one-path signed URLs; downloads use 5-minute signed URLs issued only after an ownership check.
+- **Rate limits and quotas are in Postgres.** They survive serverless cold starts and apply per IP plus global daily caps.
+- **24-hour retention.** All queries filter on `expires_at`; the daily Vercel Cron removes expired rows/files, and hourly `pg_cron` removes abandoned `awaiting_upload` rows.
+- **PDF text is untrusted data.** Document content is wrapped as data and never treated as instructions. Citation markers not backed by retrieved page metadata are removed. File names are rendered as text, not HTML.
+- **No document content in logs.** Error logging uses metadata such as document id and error code.
+- **No OCR.** Image-only/scanned PDFs are rejected with `PDF_NO_TEXT`.
+- **No multi-user accounts.** There is no Supabase Auth, login, sharing, or recovery. Clearing cookies loses the session.
+- **No cross-document chat.** Each thread is scoped to one document.
+- **No production deployment from this workspace.** No deployed URL or live credentials are committed.
+
+## Public test fixture
+
+`scripts/fixtures/peraturan-perusahaan.pdf` is a synthetic 12-page employee handbook for the fictional company "PT Contoh Sejahtera". It contains no real people, companies, addresses, or other PII. It is generated by `scripts/generate-fixture-pdf.ts` (`pnpm fixture:pdf`) and is safe to commit, upload, and use for demos or calibration.
+
+`scripts/fixtures/retrieval-cases.json` contains 14 test questions grounded in that fixture: 8 with expected pages and 6 deliberately unanswerable questions.
+
+## Verification status
+
+- Unit and integration tests run with Vitest; lint, type checking, and the production build are part of the local check suite.
+- **Live end-to-end upload/chat/calibration was not run in this workspace.** There is no `.env.local` with Supabase and Gemini credentials here, so the app was verified with tests and a production build rather than against a live project.
+- No production deploy was performed, and this README intentionally contains no invented deployment URL.
+
+## Useful commands
+
+| Command | Purpose |
+| --- | --- |
+| `pnpm dev` | Start the development server (copies the pdf.js worker first) |
+| `pnpm build` | Production build (copies the pdf.js worker first) |
+| `pnpm start` | Serve the production build |
+| `pnpm lint` | ESLint |
+| `pnpm typecheck` | TypeScript without emitting |
+| `pnpm test` | Run the Vitest suite once |
+| `pnpm test:watch` | Run Vitest in watch mode |
+| `pnpm copy:pdf-worker` | Copy `pdf.worker.min.mjs` into `public/` |
+| `pnpm fixture:pdf` | Regenerate the synthetic calibration fixture |
+| `pnpm calibrate --document-id <uuid>` | Evaluate retrieval thresholds against a ready document |
