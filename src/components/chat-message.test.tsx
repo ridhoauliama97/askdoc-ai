@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { RagSource, RagUIMessage } from '@/lib/types';
 import { ChatMessage } from './chat-message';
@@ -104,5 +104,140 @@ describe('ChatMessage citation markers', () => {
 
     expect(screen.getByText(/Awal/)).toBeInTheDocument();
     expect(screen.getByText(/akhir\./)).toBeInTheDocument();
+  });
+});
+
+describe('ChatMessage Markdown rendering', () => {
+  it('renders bold, italic, headings, and lists as elements', () => {
+    render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources(
+            '## Ringkasan\n\n**tebal** dan *miring*\n\n- Satu\n- Dua\n\n1. Pertama\n2. Kedua',
+            [source()],
+          ),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Ringkasan' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('tebal').tagName).toBe('STRONG');
+    expect(screen.getByText('miring').tagName).toBe('EM');
+
+    const lists = screen.getAllByRole('list');
+    expect(lists).toHaveLength(2);
+    expect(lists[0].tagName).toBe('UL');
+    expect(lists[1].tagName).toBe('OL');
+    expect(within(lists[0]).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(lists[1]).getAllByRole('listitem')).toHaveLength(2);
+
+    expect(screen.queryByText(/\*\*tebal\*\*/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/## Ringkasan/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['paragraph', 'Cuti empat hari [Halaman 14].', 'p'],
+    ['list item', '- Cuti empat hari [Halaman 14].', 'li'],
+    ['bold text', '**Cuti empat hari [Halaman 14]**', 'strong'],
+  ])('renders a citation chip inside a %s', (_, text, tagName) => {
+    const onOpenPage = vi.fn();
+
+    render(
+      <ChatMessage
+        message={assistantMessage(withSources(text, [source()]))}
+        onOpenPage={onOpenPage}
+      />,
+    );
+
+    const chip = screen.getByRole('button', { name: /\[Halaman 14\]/ });
+
+    expect(chip.closest(tagName)).not.toBeNull();
+
+    fireEvent.click(chip);
+
+    expect(onOpenPage).toHaveBeenCalledWith(14);
+  });
+
+  it('does not turn a Markdown-wrapped unknown page into a chip', () => {
+    render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources('**Lihat [Halaman 99]** dan [Halaman abc].', [source({ page: 14 })]),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole('button', { name: /\[Halaman 99\]/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /\[Halaman abc\]/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Lihat \[Halaman 99\]/)).toBeInTheDocument();
+  });
+
+  it('renders raw HTML as text and does not create script or img elements', () => {
+    const { container } = render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources(
+            '<script>window.__markdownXss = true</script>\n\n<img src="x" onerror="window.__markdownXss = true">',
+            [source()],
+          ),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.querySelector('img')).toBeNull();
+    expect(screen.getByText(/<script>window\.__markdownXss = true<\/script>/)).toBeInTheDocument();
+    expect(
+      (window as unknown as { __markdownXss?: boolean }).__markdownXss,
+    ).toBeUndefined();
+  });
+
+  it('renders external links in a new tab without an opener', () => {
+    render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources('Lihat [Dokumentasi](https://example.com/docs).', [source()]),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    const link = screen.getByRole('link', { name: 'Dokumentasi' });
+
+    expect(link).toHaveAttribute('href', 'https://example.com/docs');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('renders inline code, fenced code, blockquotes, and GFM tables', () => {
+    const { container } = render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources(
+            '`kode`\n\n```ts\nconst x = 1;\n```\n\n> kutipan\n\n| Halaman | Isi |\n| --- | --- |\n| 14 | Cuti |',
+            [source()],
+          ),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('p code')).toHaveTextContent('kode');
+    expect(container.querySelector('pre code')).toHaveTextContent('const x = 1;');
+    expect(container.querySelector('blockquote')).toHaveTextContent('kutipan');
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(
+      screen.getByRole('columnheader', { name: 'Halaman' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '14' })).toBeInTheDocument();
   });
 });
