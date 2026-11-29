@@ -21,6 +21,51 @@ import { cn } from '@/lib/utils';
 export const NO_SELECTION_COPY =
   'Pilih dokumen di kiri, lalu tanyakan apa saja tentang isinya.';
 
+const FILE_URL_EXPIRED_MESSAGE = 'Dokumen sudah kedaluwarsa dan dihapus.';
+const FILE_URL_RATE_LIMITED_MESSAGE =
+  'Terlalu banyak permintaan. Coba lagi sebentar lagi.';
+const FILE_URL_GENERIC_MESSAGE = 'PDF tidak dapat ditampilkan. Coba lagi.';
+
+type FileUrlErrorBody = {
+  error?: {
+    code?: unknown;
+    retryAfter?: unknown;
+  };
+};
+
+/** Friendly copy from a failed `POST /file-url` response (410/429/other). */
+async function readFileUrlErrorMessage(response: Response): Promise<string> {
+  let body: FileUrlErrorBody = {};
+
+  try {
+    const parsed: unknown = await response.json();
+
+    if (parsed && typeof parsed === 'object') {
+      body = parsed as FileUrlErrorBody;
+    }
+  } catch {
+    // Non-JSON error body: fall through to the generic message.
+  }
+
+  const code = body.error?.code;
+
+  if (response.status === 410 || code === 'DOC_EXPIRED') {
+    return FILE_URL_EXPIRED_MESSAGE;
+  }
+
+  if (response.status === 429 || code === 'RATE_LIMITED') {
+    const retryAfter = body.error?.retryAfter;
+
+    return typeof retryAfter === 'number' &&
+      Number.isFinite(retryAfter) &&
+      retryAfter >= 0
+      ? `Terlalu banyak permintaan. Coba lagi dalam ${retryAfter} detik.`
+      : FILE_URL_RATE_LIMITED_MESSAGE;
+  }
+
+  return FILE_URL_GENERIC_MESSAGE;
+}
+
 type ChatPanelProps = {
   documentId: string | null;
   fileName: string | null;
@@ -196,12 +241,14 @@ function ChatView({
 
   const [pdfPreview, setPdfPreview] = useState<{
     fileUrl: string | null;
+    errorMessage: string | null;
     page: number;
   } | null>(null);
 
   const openPage = useCallback(
     async (page: number) => {
       let fileUrl: string | null = null;
+      let errorMessage: string | null = null;
 
       try {
         const response = await fetch(
@@ -222,13 +269,17 @@ function ChatView({
             typeof (data as { url?: unknown }).url === 'string'
           ) {
             fileUrl = (data as { url: string }).url;
+          } else {
+            errorMessage = FILE_URL_GENERIC_MESSAGE;
           }
+        } else {
+          errorMessage = await readFileUrlErrorMessage(response);
         }
       } catch {
-        fileUrl = null;
+        errorMessage = FILE_URL_GENERIC_MESSAGE;
       }
 
-      setPdfPreview({ fileUrl, page });
+      setPdfPreview({ fileUrl, errorMessage, page });
     },
     [documentId],
   );
@@ -319,6 +370,7 @@ function ChatView({
           }
         }}
         fileUrl={pdfPreview?.fileUrl ?? null}
+        errorMessage={pdfPreview?.errorMessage ?? null}
         page={pdfPreview?.page ?? 1}
         title={fileName}
       />

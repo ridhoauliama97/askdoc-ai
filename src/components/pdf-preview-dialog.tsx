@@ -20,6 +20,7 @@ export type PdfPreviewDialogProps = {
   fileUrl: string | null;
   page: number;
   title?: string;
+  errorMessage?: string | null;
 };
 
 /** Modal PDF preview at a cited page, with "Buka di tab baru" fallback. */
@@ -29,6 +30,7 @@ export function PdfPreviewDialog({
   fileUrl,
   page,
   title,
+  errorMessage,
 }: PdfPreviewDialogProps) {
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => onOpenChange(nextOpen)}>
@@ -46,7 +48,7 @@ export function PdfPreviewDialog({
             role="alert"
             className="flex min-h-[240px] items-center justify-center rounded-lg border bg-muted/30 p-4 text-center text-sm text-muted-foreground"
           >
-            PDF tidak dapat ditampilkan.
+            {errorMessage ?? 'PDF tidak dapat ditampilkan.'}
           </div>
         )}
       </DialogContent>

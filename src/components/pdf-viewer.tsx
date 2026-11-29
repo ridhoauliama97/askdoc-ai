@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useState } from 'react';
+import { useState } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
 import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -30,7 +30,6 @@ export function PdfViewer({ fileUrl, page }: PdfViewerProps) {
 function PdfViewerInner({ fileUrl, page }: PdfViewerProps) {
   const [numPages, setNumPages] = useState<number | null>(null);
   const [currentPage, setCurrentPage] = useState(() => clampPage(page, null));
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Adjust the rendered page when the requested page prop changes (React's
@@ -43,6 +42,8 @@ function PdfViewerInner({ fileUrl, page }: PdfViewerProps) {
   }
 
   const goTo = (next: number) => setCurrentPage(clampPage(next, numPages));
+  const failDocument = () => setError('Gagal memuat PDF.');
+  const failPage = () => setError('Gagal menampilkan halaman.');
   const atFirst = currentPage <= 1;
   const atLast = numPages !== null && currentPage >= numPages;
 
@@ -50,68 +51,52 @@ function PdfViewerInner({ fileUrl, page }: PdfViewerProps) {
     <div className="flex flex-col gap-3">
       <div className="flex min-h-[320px] items-center justify-center overflow-auto rounded-lg border bg-muted/30 p-2">
         {error ? (
-          <div role="alert" className="flex flex-col items-center gap-2 p-4 text-center text-sm text-muted-foreground">
-            <p>PDF tidak dapat ditampilkan.</p>
-            <a
-              href={fileUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
-            >
-              <ExternalLink aria-hidden="true" className="size-3.5" />
-              Buka di tab baru
-            </a>
+          <div
+            role="alert"
+            className="flex flex-col items-center gap-2 p-4 text-center text-sm text-muted-foreground"
+          >
+            <p>{error}</p>
+            <p className="text-xs">PDF tidak dapat ditampilkan.</p>
           </div>
         ) : (
-          <Suspense
-            fallback={
+          <Document
+            file={fileUrl}
+            // Use react-pdf's non-suspense mode: load failures call
+            // `onLoadError`/`onSourceError` instead of throwing past this
+            // component (there is no error boundary above it).
+            suspense={false}
+            error={null}
+            onLoadError={failDocument}
+            onSourceError={failDocument}
+            onLoadSuccess={({ numPages: total }) => {
+              setNumPages(total);
+              setCurrentPage((prev) => clampPage(prev, total));
+              setError(null);
+            }}
+            loading={
               <p className="p-4 text-sm text-muted-foreground" role="status">
                 Memuat PDF…
               </p>
             }
           >
-            <Document
-              file={fileUrl}
-              onLoadSuccess={({ numPages: total }) => {
-                setNumPages(total);
-                setCurrentPage((prev) => clampPage(prev, total));
-                setLoading(false);
-                setError(null);
-              }}
-              onLoadError={() => {
-                setError('Gagal memuat PDF.');
-                setLoading(false);
-              }}
-              onSourceError={() => {
-                setError('Gagal memuat PDF.');
-                setLoading(false);
-              }}
+            <Page
+              pageNumber={currentPage}
+              // Page load failures must not suspend/throw either; drive the
+              // viewer's own error state and hide react-pdf's error message.
+              suspense={false}
+              error={null}
+              onLoadError={failPage}
+              renderTextLayer
+              renderAnnotationLayer
+              onRenderError={failPage}
               loading={
                 <p className="p-4 text-sm text-muted-foreground" role="status">
-                  Memuat PDF…
+                  Memuat halaman…
                 </p>
               }
-              error={null}
-            >
-              <Page
-                pageNumber={currentPage}
-                renderTextLayer
-                renderAnnotationLayer
-                onRenderError={() => setError('Gagal menampilkan halaman.')}
-                loading={
-                  <p className="p-4 text-sm text-muted-foreground" role="status">
-                    Memuat halaman…
-                  </p>
-                }
-              />
-            </Document>
-          </Suspense>
+            />
+          </Document>
         )}
-        {loading && !error ? (
-          <span className="sr-only" role="status">
-            Memuat PDF…
-          </span>
-        ) : null}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">

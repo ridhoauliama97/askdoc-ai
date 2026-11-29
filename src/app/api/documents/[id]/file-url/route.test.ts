@@ -220,7 +220,7 @@ describe('POST /api/documents/:id/file-url', () => {
     expect(supabase.questions[0].gt).not.toHaveBeenCalled();
   });
 
-  it('does not return 409 for a document that is not ready (not applicable)', async () => {
+  it('issues a signed URL for a document that is still parsing', async () => {
     const supabase = createSupabaseMock({
       data: documentRow({ status: 'parsing' }),
       error: null,
@@ -230,7 +230,11 @@ describe('POST /api/documents/:id/file-url', () => {
 
     const response = await POST(request(), context());
 
-    expect(response.status).not.toBe(409);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      url: 'https://storage.test/signed-download?token=abc',
+    });
+    expect(supabase.createSignedUrl).toHaveBeenCalledWith(STORAGE_PATH, 300);
   });
 
   it('rate limits per IP with the file_url key at 30 per minute', async () => {

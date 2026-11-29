@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -12,7 +14,7 @@ vi.mock('@/components/pdf-viewer', () => {
 });
 
 const dialogSource = readFileSync(
-  `${process.cwd()}/src/components/pdf-preview-dialog.tsx`,
+  join(dirname(fileURLToPath(import.meta.url)), 'pdf-preview-dialog.tsx'),
   'utf8',
 );
 

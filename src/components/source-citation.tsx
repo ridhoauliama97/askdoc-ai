@@ -3,7 +3,6 @@
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import type { RagSource } from '@/lib/types';
@@ -74,35 +73,33 @@ export function SourceCitation({ sources, onOpenPage }: SourceCitationProps) {
   const summary = `Sumber: Hal. ${pages.join(', ')}`;
 
   return (
-    <TooltipProvider>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-        <span className="sr-only">{summary}</span>
-        <span aria-hidden="true">Sumber:</span>
-        {groups.map((group) => {
-          const excerpt = group.excerpts.join(' ');
-          const title = excerpt ? excerpt : `Hal. ${group.page}`;
+    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="sr-only">{summary}</span>
+      <span aria-hidden="true">Sumber:</span>
+      {groups.map((group) => {
+        const excerpt = group.excerpts.join(' ');
+        const title = excerpt ? excerpt : `Hal. ${group.page}`;
 
-          return (
-            <Tooltip key={group.page}>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    title={title}
-                    onClick={() => onOpenPage(group.page)}
-                    className="inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-medium text-primary transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    Hal. {group.page}
-                  </button>
-                }
-              />
-              <TooltipContent className="max-w-xs whitespace-pre-wrap">
-                {excerpt || `Hal. ${group.page}`}
-              </TooltipContent>
-            </Tooltip>
-          );
-        })}
-      </div>
-    </TooltipProvider>
+        return (
+          <Tooltip key={group.page}>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  title={title}
+                  onClick={() => onOpenPage(group.page)}
+                  className="inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-medium text-primary transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Hal. {group.page}
+                </button>
+              }
+            />
+            <TooltipContent className="max-w-xs whitespace-pre-wrap">
+              {excerpt || `Hal. ${group.page}`}
+            </TooltipContent>
+          </Tooltip>
+        );
+      })}
+    </div>
   );
 }

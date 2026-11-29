@@ -9,17 +9,6 @@ const CITATION_MARKER_RE = /\[Halaman\s+(\d+)\]/gi;
 
 const noop = () => {};
 
-/** Pages cited by `data-sources` parts: integer >= 1, deduplicated, sorted. */
-export function collectSourcePages(parts: RagUIMessage['parts']): number[] {
-  const pages = new Set<number>();
-
-  for (const source of collectSources(parts)) {
-    pages.add(source.page);
-  }
-
-  return [...pages].sort((a, b) => a - b);
-}
-
 /** All retrieval sources from `data-sources` parts; missing part = no sources. */
 export function collectSources(parts: RagUIMessage['parts']): RagSource[] {
   const sources: RagSource[] = [];

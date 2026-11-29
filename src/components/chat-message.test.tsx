@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { RagSource, RagUIMessage } from '@/lib/types';
-import { ChatMessage, collectSourcePages } from './chat-message';
+import { ChatMessage } from './chat-message';
 
 function source(overrides: Partial<RagSource> = {}): RagSource {
   return {
@@ -104,17 +104,5 @@ describe('ChatMessage citation markers', () => {
 
     expect(screen.getByText(/Awal/)).toBeInTheDocument();
     expect(screen.getByText(/akhir\./)).toBeInTheDocument();
-  });
-});
-
-describe('collectSourcePages', () => {
-  it('collects, filters (integer >= 1), dedupes, sorts', () => {
-    const parts = [
-      { type: 'data-sources', id: 'sources', data: [source({ page: 7 }), source({ chunkId: 2, page: 4 }), source({ chunkId: 3, page: 4 })] },
-      { type: 'data-sources', id: 'sources2', data: [source({ page: 0 }), source({ chunkId: 9, page: 2.5 }), source({ chunkId: 10, page: 1 })] },
-      { type: 'text', text: 'x' },
-    ] as RagUIMessage['parts'];
-
-    expect(collectSourcePages(parts)).toEqual([1, 4, 7]);
   });
 });

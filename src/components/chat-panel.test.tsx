@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentStatus, RagUIMessage } from '@/lib/types';
 import { ChatPanel } from './chat-panel';
@@ -43,6 +43,39 @@ function assistantMessage(
 
 function userMessage(id: string, text: string): RagUIMessage {
   return { id, role: 'user', parts: [{ type: 'text', text }] };
+}
+
+const MESSAGES_WITH_SOURCE: RagUIMessage[] = [
+  assistantMessage('a1', [
+    {
+      type: 'data-sources',
+      id: 'sources',
+      data: [{ chunkId: 1, page: 4, excerpt: 'cuti', similarity: 0.9 }],
+    },
+    { type: 'text', text: 'Empat hari kerja [Halaman 4].' },
+  ]),
+];
+
+/** History with a page-4 source; `file-url` resolves to the given response. */
+function mockPdfPreviewRoutes(fileUrlResponse: Response) {
+  fetchMock.mockImplementation(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+
+      if (
+        url === `/api/documents/${DOCUMENT_ID}/file-url` &&
+        init?.method === 'POST'
+      ) {
+        return Promise.resolve(fileUrlResponse);
+      }
+
+      if (url === `/api/documents/${DOCUMENT_ID}/messages`) {
+        return Promise.resolve(historyResponse(MESSAGES_WITH_SOURCE));
+      }
+
+      return Promise.resolve(jsonResponse({}, 404));
+    },
+  );
 }
 
 function mockFetchRoutes({
@@ -360,24 +393,6 @@ describe('Composer', () => {
 
 describe('ChatPanel PDF preview wiring', () => {
   it('clicking a source chip fetches the file URL and opens the dialog at that page', async () => {
-    mockFetchRoutes({
-      historyByDocument: new Map([
-        [
-          DOCUMENT_ID,
-          [
-            assistantMessage('a1', [
-              {
-                type: 'data-sources',
-                id: 'sources',
-                data: [{ chunkId: 1, page: 4, excerpt: 'cuti', similarity: 0.9 }],
-              },
-              { type: 'text', text: 'Empat hari kerja [Halaman 4].' },
-            ]),
-          ],
-        ],
-      ]),
-    });
-
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
 
@@ -416,5 +431,72 @@ describe('ChatPanel PDF preview wiring', () => {
     expect(viewer).toHaveAttribute('data-page', '4');
     expect(viewer).toHaveAttribute('data-file-url', 'https://storage.test/signed.pdf');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('shows the expired message when file-url returns 410 DOC_EXPIRED', async () => {
+    mockPdfPreviewRoutes(
+      jsonResponse(
+        {
+          error: {
+            code: 'DOC_EXPIRED',
+            message: 'Dokumen sudah kedaluwarsa dan dihapus.',
+          },
+        },
+        410,
+      ),
+    );
+
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Hal. 4' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'Dokumen sudah kedaluwarsa dan dihapus.',
+    );
+    expect(screen.queryByTestId('pdf-viewer')).not.toBeInTheDocument();
+  });
+
+  it('shows the retry window when file-url is rate limited (429)', async () => {
+    mockPdfPreviewRoutes(
+      jsonResponse(
+        {
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'Terlalu banyak permintaan.',
+            retryAfter: 30,
+          },
+        },
+        429,
+      ),
+    );
+
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Hal. 4' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'Terlalu banyak permintaan. Coba lagi dalam 30 detik.',
+    );
+    expect(screen.queryByTestId('pdf-viewer')).not.toBeInTheDocument();
+  });
+
+  it('shows generic copy for an unknown file-url failure', async () => {
+    mockPdfPreviewRoutes(
+      jsonResponse(
+        { error: { code: 'INTERNAL_ERROR', message: 'Terjadi kesalahan pada server.' } },
+        500,
+      ),
+    );
+
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Hal. 4' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'PDF tidak dapat ditampilkan. Coba lagi.',
+    );
   });
 });
