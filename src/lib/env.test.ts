@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EnvConfigError } from '@/lib/errors';
 import { getEnv, parseEnv } from '@/lib/env';
 
 function validEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): NodeJS.ProcessEnv {
@@ -45,6 +46,23 @@ describe('parseEnv', () => {
     );
   });
 
+  it('wraps missing secrets in EnvConfigError with the failing keys', () => {
+    try {
+      parseEnv(
+        validEnv({
+          GEMINI_API_KEY: '',
+          SUPABASE_SERVICE_ROLE_KEY: '',
+        }),
+      );
+      throw new Error('Expected parseEnv to throw.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(EnvConfigError);
+      expect(new Set((error as EnvConfigError).keys)).toEqual(
+        new Set(['GEMINI_API_KEY', 'SUPABASE_SERVICE_ROLE_KEY']),
+      );
+    }
+  });
+
   it('rejects an invalid Supabase URL', () => {
     expect(() =>
       parseEnv(validEnv({ NEXT_PUBLIC_SUPABASE_URL: 'not-a-url' })),
@@ -78,5 +96,32 @@ describe('getEnv', () => {
     }
 
     expect(getEnv()).toBe(getEnv());
+  });
+
+  it('logs failing keys and throws EnvConfigError from getEnv', async () => {
+    vi.resetModules();
+
+    for (const key of [
+      'NEXT_PUBLIC_SUPABASE_URL',
+      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+      'SUPABASE_SERVICE_ROLE_KEY',
+      'GEMINI_API_KEY',
+      'RATE_LIMIT_SALT',
+      'CRON_SECRET',
+    ]) {
+      vi.stubEnv(key, '');
+    }
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const [{ getEnv: freshGetEnv }, { EnvConfigError: FreshEnvConfigError }] =
+      await Promise.all([import('@/lib/env'), import('@/lib/errors')]);
+
+    expect(() => freshGetEnv()).toThrow(FreshEnvConfigError);
+    expect(errorSpy).toHaveBeenCalled();
+    expect(errorSpy.mock.calls[0]?.[1]).toMatchObject({
+      keys: expect.arrayContaining(['GEMINI_API_KEY']),
+    });
+
+    errorSpy.mockRestore();
   });
 });

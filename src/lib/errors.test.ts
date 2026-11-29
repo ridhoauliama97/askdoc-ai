@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { AppError, toErrorResponse } from '@/lib/errors';
+import {
+  AppError,
+  ENV_CONFIG_ERROR_MESSAGE,
+  EnvConfigError,
+  toErrorResponse,
+} from '@/lib/errors';
 
 describe('toErrorResponse', () => {
   it('serializes AppError with status, Retry-After, and the error body', async () => {
@@ -47,6 +52,22 @@ describe('toErrorResponse', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { code: 'VALIDATION_ERROR' },
     });
+  });
+
+  it('maps a server EnvConfigError to a safe INTERNAL_ERROR 500', async () => {
+    const response = toErrorResponse(
+      new EnvConfigError(['GEMINI_API_KEY', 'SUPABASE_SERVICE_ROLE_KEY']),
+    );
+
+    expect(response.status).toBe(500);
+    const body = (await response.json()) as {
+      error: { code: string; message: string };
+    };
+
+    expect(body.error.code).toBe('INTERNAL_ERROR');
+    expect(body.error.message).toBe(ENV_CONFIG_ERROR_MESSAGE);
+    expect(body.error.message).not.toContain('GEMINI_API_KEY');
+    expect(body.error.message).not.toContain('SUPABASE_SERVICE_ROLE_KEY');
   });
 
   it('does not leak unknown error details', async () => {

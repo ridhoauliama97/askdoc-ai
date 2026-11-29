@@ -18,6 +18,7 @@ import { getEnv } from '@/lib/env';
 import {
   AppError,
   INTERNAL_ERROR_MESSAGE,
+  SESSION_REQUIRED_MESSAGE,
   toErrorResponse,
 } from '@/lib/errors';
 import {
@@ -118,6 +119,20 @@ export async function POST(request: NextRequest) {
 
     const { sessionId, isNew } = await ensureSession(request, supabase);
 
+    // A request without a valid session cookie must not insert a document:
+    // two concurrent first uploads would otherwise create two sessions, and
+    // the browser keeps only one cookie, orphaning the other document. Create
+    // the session, set its cookie, and ask the client to retry once. The
+    // per-IP rate limit above already applied; document/storage/global quotas
+    // are intentionally not consumed by this bootstrap response.
+    if (isNew) {
+      const response = toErrorResponse(
+        new AppError('SESSION_REQUIRED', 409, SESSION_REQUIRED_MESSAGE),
+      );
+      setSessionCookie(response, sessionId);
+      return response;
+    }
+
     const activeCount = await getActiveDocumentCount(supabase, sessionId);
 
     if (activeCount >= env.MAX_DOCS_PER_SESSION) {
@@ -167,7 +182,7 @@ export async function POST(request: NextRequest) {
       throw new AppError('INTERNAL_ERROR', 500, INTERNAL_ERROR_MESSAGE);
     }
 
-    const response = NextResponse.json(
+    return NextResponse.json(
       {
         documentId,
         signedUrl: upload.signedUrl,
@@ -176,12 +191,6 @@ export async function POST(request: NextRequest) {
       },
       { status: 201 },
     );
-
-    if (isNew) {
-      setSessionCookie(response, sessionId);
-    }
-
-    return response;
   } catch (error) {
     return toErrorResponse(error);
   }

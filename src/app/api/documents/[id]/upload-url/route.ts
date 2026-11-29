@@ -57,7 +57,7 @@ export async function POST(
 
     const { data: upload, error } = await supabase.storage
       .from(STORAGE_BUCKET)
-      .createSignedUploadUrl(document.storage_path);
+      .createSignedUploadUrl(document.storage_path, { upsert: true });
 
     if (error || !upload) {
       throw new AppError('INTERNAL_ERROR', 500, INTERNAL_ERROR_MESSAGE);

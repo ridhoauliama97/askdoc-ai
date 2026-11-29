@@ -175,7 +175,11 @@ describe('POST /api/documents/:id/upload-url', () => {
       SESSION_ID,
     );
     expect(supabase.storageFrom).toHaveBeenCalledWith('rag-documents');
-    expect(supabase.createSignedUploadUrl).toHaveBeenCalledWith(STORAGE_PATH);
+    // A reissue must overwrite an object Storage already accepted, otherwise
+    // a stored-but-lost upload can never be retried at the same path.
+    expect(supabase.createSignedUploadUrl).toHaveBeenCalledWith(STORAGE_PATH, {
+      upsert: true,
+    });
     expect(supabase.questions[0].insert).not.toHaveBeenCalled();
   });
 

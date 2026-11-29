@@ -1,5 +1,6 @@
 import 'server-only';
-import { z } from 'zod';
+import { ZodError, z } from 'zod';
+import { EnvConfigError } from '@/lib/errors';
 
 function requiredSecret(name: string) {
   return z.string().trim().min(1, `${name} wajib diisi.`);
@@ -53,12 +54,47 @@ const envSchema = z.object({
 export type AppEnv = z.infer<typeof envSchema>;
 
 export function parseEnv(source: NodeJS.ProcessEnv): AppEnv {
-  return envSchema.parse(source);
+  try {
+    return envSchema.parse(source);
+  } catch (error) {
+    if (error instanceof ZodError) {
+      const keys = [
+        ...new Set(
+          error.issues
+            .map((issue) => issue.path[0])
+            .filter(
+              (key): key is string =>
+                typeof key === 'string' && key.length > 0,
+            ),
+        ),
+      ];
+
+      throw new EnvConfigError(keys);
+    }
+
+    throw error;
+  }
 }
 
 let cachedEnv: AppEnv | undefined;
 
 export function getEnv(): AppEnv {
-  cachedEnv ??= parseEnv(process.env);
+  if (cachedEnv) {
+    return cachedEnv;
+  }
+
+  try {
+    cachedEnv = parseEnv(process.env);
+  } catch (error) {
+    if (error instanceof EnvConfigError) {
+      // Key names stay in server logs; the client sees only the safe copy.
+      console.error('Invalid server environment configuration.', {
+        keys: error.keys,
+      });
+    }
+
+    throw error;
+  }
+
   return cachedEnv;
 }

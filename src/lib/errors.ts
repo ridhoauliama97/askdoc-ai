@@ -11,6 +11,7 @@ export type ErrorCode =
   | 'DOC_NOT_READY'
   | 'DOC_EXPIRED'
   | 'INGEST_BUSY'
+  | 'SESSION_REQUIRED'
   | 'RATE_LIMITED'
   | 'GLOBAL_LIMIT_REACHED'
   | 'AI_RATE_LIMITED'
@@ -21,6 +22,29 @@ export type ErrorCode =
   | 'INTERNAL_ERROR';
 
 export const INTERNAL_ERROR_MESSAGE = 'Terjadi kesalahan pada server.';
+
+export const ENV_CONFIG_ERROR_MESSAGE = 'Konfigurasi server tidak lengkap.';
+
+export const SESSION_REQUIRED_MESSAGE = 'Sesi baru dibuat. Coba lagi.';
+
+/**
+ * Server configuration failure. The message may name the failing keys for
+ * server logs, but `toErrorResponse` must only expose
+ * `ENV_CONFIG_ERROR_MESSAGE` to clients.
+ */
+export class EnvConfigError extends Error {
+  readonly keys: string[];
+
+  constructor(keys: string[]) {
+    super(
+      keys.length > 0
+        ? `Konfigurasi server tidak lengkap: ${keys.join(', ')}.`
+        : ENV_CONFIG_ERROR_MESSAGE,
+    );
+    this.name = 'EnvConfigError';
+    this.keys = keys;
+  }
+}
 
 export const AI_RATE_LIMITED_MESSAGE =
   'Layanan AI sedang sibuk. Coba lagi sebentar lagi.';
@@ -77,6 +101,15 @@ export function toErrorResponse(error: unknown): NextResponse {
     }
 
     return response;
+  }
+
+  if (error instanceof EnvConfigError) {
+    // Missing server configuration is our fault, not a bad request. Never
+    // echo the failing key names back to the caller.
+    return NextResponse.json(
+      errorBody('INTERNAL_ERROR', ENV_CONFIG_ERROR_MESSAGE),
+      { status: 500 },
+    );
   }
 
   if (error instanceof ZodError) {

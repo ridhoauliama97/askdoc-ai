@@ -278,14 +278,31 @@ export function useDocuments() {
       }
 
       try {
-        const createResponse = await fetch(DOCUMENTS_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: file.name,
-            fileSize: file.size,
-          }),
-        });
+        const createUpload = () =>
+          fetch(DOCUMENTS_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fileName: file.name,
+              fileSize: file.size,
+            }),
+          });
+
+        let createResponse = await createUpload();
+
+        // A first upload bootstraps the session and answers 409
+        // SESSION_REQUIRED with the new cookie. Retry once so the retry is
+        // associated with that session instead of creating another one.
+        if (createResponse.status === 409) {
+          const errorBody = await readJson<ApiErrorBody>(createResponse);
+
+          if (errorBody?.error?.code === 'SESSION_REQUIRED') {
+            createResponse = await createUpload();
+          } else {
+            toast.error(getUploadErrorMessage(errorBody?.error));
+            return null;
+          }
+        }
 
         if (!createResponse.ok) {
           toast.error(await readErrorMessage(createResponse));

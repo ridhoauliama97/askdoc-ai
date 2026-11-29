@@ -204,6 +204,93 @@ describe('useDocuments', () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
+  it('retries the create request once when the session is bootstrapped', async () => {
+    const file = pdfFile();
+    let createCalls = 0;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      if (isDocumentsGet(input, init)) {
+        return jsonResponse({ documents: [uploadedDocument] });
+      }
+
+      if (isDocumentsPost(input, init)) {
+        createCalls += 1;
+
+        if (createCalls === 1) {
+          return jsonResponse(
+            {
+              error: {
+                code: 'SESSION_REQUIRED',
+                message: 'Sesi baru dibuat. Coba lagi.',
+              },
+            },
+            409,
+          );
+        }
+
+        return jsonResponse(CREATED_UPLOAD, 201);
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    uploadToSignedUrl.mockResolvedValue({
+      data: { path: CREATED_UPLOAD.path },
+      error: null,
+    });
+
+    const { result } = await renderDocumentsHook();
+
+    let returned: string | null = null;
+
+    await act(async () => {
+      returned = await result.current.uploadPdf(file);
+    });
+
+    expect(returned).toBe(DOCUMENT_ID);
+    expect(createCalls).toBe(2);
+    expect(uploadToSignedUrl).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('does not retry SESSION_REQUIRED more than once', async () => {
+    let createCalls = 0;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      if (isDocumentsGet(input, init)) {
+        return jsonResponse({ documents: [] });
+      }
+
+      if (isDocumentsPost(input, init)) {
+        createCalls += 1;
+        return jsonResponse(
+          {
+            error: {
+              code: 'SESSION_REQUIRED',
+              message: 'Sesi baru dibuat. Coba lagi.',
+            },
+          },
+          409,
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const { result } = await renderDocumentsHook();
+
+    let returned: string | null = null;
+
+    await act(async () => {
+      returned = await result.current.uploadPdf(pdfFile());
+    });
+
+    expect(returned).toBeNull();
+    expect(createCalls).toBe(2);
+    expect(uploadToSignedUrl).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('Sesi baru dibuat. Coba lagi.');
+  });
+
   it('requests a fresh upload URL and retries once when the upload fails', async () => {
     const file = pdfFile();
     const refreshedUpload = {

@@ -172,12 +172,8 @@ beforeEach(() => {
 });
 
 describe('POST /api/documents', () => {
-  it('creates a session and returns a signed upload URL', async () => {
-    const supabase = createSupabaseMock([
-      { data: [], error: null },
-      { data: [], error: null },
-      { data: null, error: null },
-    ]);
+  it('bootstraps a new session with 409 SESSION_REQUIRED and no document insert', async () => {
+    const supabase = createSupabaseMock([]);
     vi.mocked(getServiceClient).mockReturnValue(supabase.client);
     vi.mocked(ensureSession).mockResolvedValue({
       sessionId: SESSION_ID,
@@ -189,6 +185,50 @@ describe('POST /api/documents', () => {
       fileSize: 1_024,
     });
     const response = await POST(request);
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: 'SESSION_REQUIRED',
+        message: 'Sesi baru dibuat. Coba lagi.',
+      },
+    });
+
+    expect(ensureSession).toHaveBeenCalledWith(request, supabase.client);
+    expect(enforceRateLimit).toHaveBeenCalledWith(
+      supabase.client,
+      'signed_upload:ip-hash',
+      10,
+      600,
+    );
+
+    // No document, storage, or quota work happens for the bootstrap response.
+    expect(supabase.from).not.toHaveBeenCalled();
+    expect(supabase.createSignedUploadUrl).not.toHaveBeenCalled();
+    expect(enforceGlobalQuota).not.toHaveBeenCalled();
+
+    expect(response.cookies.get('askdoc_sid')?.value).toBe(SESSION_ID);
+    expect(response.headers.get('set-cookie')).toContain('HttpOnly');
+  });
+
+  it('creates the document when retried with the new session cookie', async () => {
+    const supabase = createSupabaseMock([
+      { data: [], error: null },
+      { data: [], error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(ensureSession).mockResolvedValue({
+      sessionId: SESSION_ID,
+      isNew: false,
+    });
+
+    const response = await POST(
+      postRequest(
+        { fileName: 'Peraturan Perusahaan.pdf', fileSize: 1_024 },
+        { cookie: `askdoc_sid=${SESSION_ID}` },
+      ),
+    );
 
     expect(response.status).toBe(201);
     const body = (await response.json()) as {
@@ -203,27 +243,6 @@ describe('POST /api/documents', () => {
     expect(body.token).toBe('upload-token');
     expect(body.path).toBe(`${SESSION_ID}/${body.documentId}.pdf`);
 
-    expect(ensureSession).toHaveBeenCalledWith(request, supabase.client);
-    expect(enforceRateLimit).toHaveBeenCalledWith(
-      supabase.client,
-      'signed_upload:ip-hash',
-      10,
-      600,
-    );
-    expect(enforceGlobalQuota).toHaveBeenCalledWith(
-      supabase.client,
-      'upload',
-      50,
-    );
-
-    expect(supabase.questions[0].select).toHaveBeenCalledWith(
-      'status, created_at, expires_at',
-    );
-    expect(supabase.questions[0].eq).toHaveBeenCalledWith(
-      'session_id',
-      SESSION_ID,
-    );
-    expect(supabase.questions[1].select).toHaveBeenCalledWith('file_size');
     expect(supabase.questions[2].insert).toHaveBeenCalledWith({
       id: body.documentId,
       session_id: SESSION_ID,
@@ -232,12 +251,14 @@ describe('POST /api/documents', () => {
       status: 'awaiting_upload',
       storage_path: body.path,
     });
-
     expect(supabase.storageFrom).toHaveBeenCalledWith('rag-documents');
     expect(supabase.createSignedUploadUrl).toHaveBeenCalledWith(body.path);
-
-    expect(response.cookies.get('askdoc_sid')?.value).toBe(SESSION_ID);
-    expect(response.headers.get('set-cookie')).toContain('HttpOnly');
+    expect(enforceGlobalQuota).toHaveBeenCalledWith(
+      supabase.client,
+      'upload',
+      50,
+    );
+    expect(response.cookies.get('askdoc_sid')).toBeUndefined();
   });
 
   it('does not reset the cookie for an existing session', async () => {
