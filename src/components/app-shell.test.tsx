@@ -42,6 +42,7 @@ function hookState(
     error: string | null;
     refresh: () => Promise<void>;
     uploadPdf: (file: File) => Promise<string | null>;
+    deleteDocument: (documentId: string) => Promise<boolean>;
     updateDocumentProgress: (
       id: string,
       progress: {
@@ -59,6 +60,7 @@ function hookState(
     error: null,
     refresh: vi.fn(),
     uploadPdf: vi.fn(),
+    deleteDocument: vi.fn().mockResolvedValue(true),
     updateDocumentProgress: vi.fn(),
     ...overrides,
   };
@@ -378,5 +380,26 @@ describe('AppShell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Coba lagi' }));
 
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms and deletes a document from the sidebar', async () => {
+    const deleteDocument = vi.fn().mockResolvedValue(true);
+
+    useDocumentsMock.mockReturnValue(
+      hookState({ documents: [document], deleteDocument }),
+    );
+
+    render(<AppShell />);
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Hapus peraturan-perusahaan.pdf',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Hapus dokumen' }),
+    );
+
+    expect(deleteDocument).toHaveBeenCalledWith(document.id);
   });
 });

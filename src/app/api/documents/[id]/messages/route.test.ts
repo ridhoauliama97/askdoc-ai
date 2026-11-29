@@ -173,6 +173,10 @@ describe('GET /api/documents/:id/messages', () => {
     expect(supabase.questions[1].order).toHaveBeenCalledWith('created_at', {
       ascending: true,
     });
+    expect(supabase.questions[0].gt).toHaveBeenCalledWith(
+      'expires_at',
+      expect.any(String),
+    );
   });
 
   it('maps an assistant row without sources to a plain text message', async () => {

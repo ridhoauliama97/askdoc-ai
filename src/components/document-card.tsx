@@ -1,7 +1,18 @@
-import type { KeyboardEvent } from 'react';
-import { Clock3, FileText } from 'lucide-react';
+'use client';
+
+import { useState, type KeyboardEvent } from 'react';
+import { Clock3, FileText, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Progress } from '@/components/ui/progress';
 import { StatusBadge } from '@/components/status-badge';
 import { formatBytes, formatTimeLeft } from '@/lib/format';
@@ -13,6 +24,7 @@ type DocumentCardProps = {
   selected?: boolean;
   onSelect?: (id: string) => void;
   onResume?: (id: string) => void;
+  onDelete?: (id: string) => void;
   resumeDisabled?: boolean;
 };
 
@@ -39,6 +51,7 @@ export function DocumentCard({
   selected = false,
   onSelect,
   onResume,
+  onDelete,
   resumeDisabled = false,
 }: DocumentCardProps) {
   const {
@@ -51,6 +64,7 @@ export function DocumentCard({
     embeddedChunks,
     totalChunks,
   } = document;
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const timeLeft = formatTimeLeft(expiresAt);
   const progress =
@@ -76,6 +90,11 @@ export function DocumentCard({
     }
   }
 
+  function handleConfirmDelete() {
+    setConfirmDeleteOpen(false);
+    onDelete?.(id);
+  }
+
   return (
     <li>
       <Card
@@ -86,24 +105,41 @@ export function DocumentCard({
         )}
       >
         <CardContent className="flex flex-col gap-2.5 py-3">
-          <div
-            role="button"
-            tabIndex={0}
-            aria-pressed={selected}
-            onClick={() => onSelect?.(id)}
-            onKeyDown={handleKeyDown}
-            className="flex cursor-pointer items-start gap-2.5 rounded-lg transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-          >
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-              <FileText aria-hidden="true" className="size-4" />
+          <div className="flex items-start gap-2">
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={selected}
+              onClick={() => onSelect?.(id)}
+              onKeyDown={handleKeyDown}
+              className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                <FileText aria-hidden="true" className="size-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium" title={fileName}>
+                  {fileName}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {details}
+                </p>
+              </div>
+              <StatusBadge status={status} />
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium" title={fileName}>
-                {fileName}
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">{details}</p>
-            </div>
-            <StatusBadge status={status} />
+
+            {onDelete ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-destructive"
+                aria-label={`Hapus ${fileName}`}
+                onClick={() => setConfirmDeleteOpen(true)}
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            ) : null}
           </div>
 
           {isProcessing ? (
@@ -151,6 +187,33 @@ export function DocumentCard({
           ) : null}
         </CardContent>
       </Card>
+
+      {onDelete ? (
+        <Dialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Hapus dokumen?</DialogTitle>
+              <DialogDescription>
+                {fileName} akan dihapus permanen beserta riwayat chat-nya.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <DialogClose
+                render={<Button type="button" variant="outline" />}
+              >
+                Batal
+              </DialogClose>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={handleConfirmDelete}
+              >
+                Hapus dokumen
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </li>
   );
 }

@@ -3,6 +3,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/documents/route';
+import {
+  cleanupExpiredForSession,
+  createSupabaseCleanupDeps,
+} from '@/lib/cleanup';
 import type { Database } from '@/lib/database.types';
 import { AppError } from '@/lib/errors';
 import { enforceGlobalQuota, enforceRateLimit } from '@/lib/rate-limit';
@@ -12,6 +16,11 @@ import type { DocumentRow } from '@/lib/types';
 
 vi.mock('@/lib/supabase/server', () => ({
   getServiceClient: vi.fn(),
+}));
+
+vi.mock('@/lib/cleanup', () => ({
+  cleanupExpiredForSession: vi.fn(),
+  createSupabaseCleanupDeps: vi.fn(() => ({ cleanup: true })),
 }));
 
 vi.mock('@/lib/env', () => ({
@@ -153,6 +162,11 @@ beforeEach(() => {
   vi.mocked(getServiceClient).mockReset();
   vi.mocked(ensureSession).mockReset();
   vi.mocked(readSessionId).mockReset();
+  vi.mocked(cleanupExpiredForSession).mockReset().mockResolvedValue({
+    deleted: 0,
+    failed: 0,
+  });
+  vi.mocked(createSupabaseCleanupDeps).mockClear();
   vi.mocked(enforceRateLimit).mockReset().mockResolvedValue(undefined);
   vi.mocked(enforceGlobalQuota).mockReset().mockResolvedValue(undefined);
 });
@@ -573,6 +587,35 @@ describe('GET /api/documents', () => {
     expect(supabase.questions[0].order).toHaveBeenCalledWith('created_at', {
       ascending: false,
     });
+
+    expect(createSupabaseCleanupDeps).toHaveBeenCalledWith(supabase.client);
+    expect(cleanupExpiredForSession).toHaveBeenCalledWith(SESSION_ID, {
+      cleanup: true,
+    });
+    expect(
+      vi.mocked(cleanupExpiredForSession).mock.invocationCallOrder[0],
+    ).toBeLessThan(supabase.from.mock.invocationCallOrder[0]);
+  });
+
+  it('still returns the list when the lazy session cleanup fails', async () => {
+    const supabase = createSupabaseMock([
+      { data: [documentRow()], error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+    vi.mocked(cleanupExpiredForSession).mockRejectedValue(
+      new Error('storage down'),
+    );
+
+    const response = await GET(
+      new NextRequest('http://localhost:3000/api/documents'),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      documents: [{ id: documentRow().id }],
+    });
+    expect(supabase.questions[0].select).toHaveBeenCalledWith('*');
   });
 
   it('maps a list query error to INTERNAL_ERROR', async () => {

@@ -15,6 +15,7 @@ export const GLOBAL_LIMIT_MESSAGE =
 export const UPLOAD_GENERIC_MESSAGE = 'Gagal mengunggah dokumen. Coba lagi.';
 export const UPLOAD_RETRY_FAILED_MESSAGE = 'Upload gagal. Coba lagi.';
 export const DOCUMENTS_LOAD_MESSAGE = 'Gagal memuat dokumen. Coba lagi.';
+export const DELETE_DOCUMENT_MESSAGE = 'Gagal menghapus dokumen. Coba lagi.';
 
 export type ApiErrorPayload = {
   code?: string;

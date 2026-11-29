@@ -2,7 +2,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET } from '@/app/api/documents/[id]/route';
+import { DELETE, GET } from '@/app/api/documents/[id]/route';
 import type { Database } from '@/lib/database.types';
 import { readSessionId } from '@/lib/session';
 import { getServiceClient } from '@/lib/supabase/server';
@@ -40,6 +40,7 @@ type QueryBuilder = {
   not: ReturnType<typeof vi.fn>;
   order: ReturnType<typeof vi.fn>;
   insert: ReturnType<typeof vi.fn>;
+  delete: ReturnType<typeof vi.fn>;
   maybeSingle: ReturnType<typeof vi.fn>;
   then: ReturnType<typeof vi.fn>;
 };
@@ -52,6 +53,7 @@ function queryBuilder(result: QueryResult): QueryBuilder {
   }
 
   builder.insert = vi.fn(() => Promise.resolve(result));
+  builder.delete = vi.fn(() => builder);
   builder.maybeSingle = vi.fn(() => Promise.resolve(result));
   builder.then = vi.fn(
     (
@@ -72,10 +74,21 @@ function createSupabaseMock(results: QueryResult[]) {
     return builder;
   });
 
+  const removeStorageObject = vi.fn().mockResolvedValue({
+    data: [],
+    error: null,
+  });
+  const storageFrom = vi.fn(() => ({ remove: removeStorageObject }));
+
   return {
-    client: { from } as unknown as SupabaseClient<Database>,
+    client: {
+      from,
+      storage: { from: storageFrom },
+    } as unknown as SupabaseClient<Database>,
     from,
     questions,
+    storageFrom,
+    removeStorageObject,
   };
 }
 
@@ -148,7 +161,10 @@ describe('GET /api/documents/:id', () => {
       'session_id',
       SESSION_ID,
     );
-    expect(supabase.questions[0].gt).not.toHaveBeenCalled();
+    expect(supabase.questions[0].gt).toHaveBeenCalledWith(
+      'expires_at',
+      NOW.toISOString(),
+    );
     expect(supabase.questions[1].not).toHaveBeenCalledWith(
       'embedding',
       'is',
@@ -158,6 +174,7 @@ describe('GET /api/documents/:id', () => {
 
   it('returns 410 DOC_EXPIRED for an expired document owned by the session', async () => {
     const supabase = createSupabaseMock([
+      { data: null, error: null },
       {
         data: documentRow({ expires_at: '2026-11-22T11:59:59Z' }),
         error: null,
@@ -175,7 +192,12 @@ describe('GET /api/documents/:id', () => {
         message: 'Dokumen sudah kedaluwarsa dan dihapus.',
       },
     });
-    expect(supabase.from).toHaveBeenCalledTimes(1);
+    expect(supabase.questions[0].gt).toHaveBeenCalledWith(
+      'expires_at',
+      NOW.toISOString(),
+    );
+    expect(supabase.questions[1].gt).not.toHaveBeenCalled();
+    expect(supabase.from).toHaveBeenCalledTimes(2);
   });
 
   it('returns INTERNAL_ERROR when chunk progress cannot be read', async () => {
@@ -196,7 +218,10 @@ describe('GET /api/documents/:id', () => {
   });
 
   it('returns 404 for a document owned by another session', async () => {
-    const supabase = createSupabaseMock([{ data: null, error: null }]);
+    const supabase = createSupabaseMock([
+      { data: null, error: null },
+      { data: null, error: null },
+    ]);
     vi.mocked(getServiceClient).mockReturnValue(supabase.client);
     vi.mocked(readSessionId).mockReturnValue(OTHER_SESSION_ID);
 
@@ -210,7 +235,8 @@ describe('GET /api/documents/:id', () => {
       'session_id',
       OTHER_SESSION_ID,
     );
-    expect(supabase.from).toHaveBeenCalledTimes(1);
+    expect(supabase.questions[1].gt).not.toHaveBeenCalled();
+    expect(supabase.from).toHaveBeenCalledTimes(2);
   });
 
   it('returns 404 when there is no session cookie', async () => {
@@ -228,6 +254,126 @@ describe('GET /api/documents/:id', () => {
     const response = await GET(request(), context('not-a-uuid'));
 
     expect(response.status).toBe(404);
+    expect(getServiceClient).not.toHaveBeenCalled();
+  });
+});
+
+function deleteRequest(origin?: string) {
+  return new NextRequest(`http://localhost:3000/api/documents/${DOCUMENT_ID}`, {
+    method: 'DELETE',
+    headers: origin ? { origin } : {},
+  });
+}
+
+describe('DELETE /api/documents/:id', () => {
+  it('removes the Storage file before deleting the row and returns 204', async () => {
+    const document = documentRow();
+    const supabase = createSupabaseMock([
+      { data: document, error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await DELETE(deleteRequest(), context());
+
+    expect(response.status).toBe(204);
+    expect(supabase.storageFrom).toHaveBeenCalledWith('rag-documents');
+    expect(supabase.removeStorageObject).toHaveBeenCalledWith([
+      document.storage_path,
+    ]);
+    expect(supabase.questions[0].eq).toHaveBeenCalledWith('id', DOCUMENT_ID);
+    expect(supabase.questions[0].eq).toHaveBeenCalledWith(
+      'session_id',
+      SESSION_ID,
+    );
+    // includeExpired: deletion works for a row past its TTL.
+    expect(supabase.questions[0].gt).not.toHaveBeenCalled();
+    expect(supabase.questions[1].delete).toHaveBeenCalledTimes(1);
+    expect(supabase.questions[1].eq).toHaveBeenCalledWith('id', DOCUMENT_ID);
+    expect(supabase.removeStorageObject.mock.invocationCallOrder[0]).toBeLessThan(
+      supabase.questions[1].delete.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('still deletes the row when the file is already missing', async () => {
+    const supabase = createSupabaseMock([
+      { data: documentRow(), error: null },
+      { data: null, error: null },
+    ]);
+    supabase.removeStorageObject.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'Object not found' },
+    });
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await DELETE(deleteRequest(), context());
+
+    expect(response.status).toBe(204);
+    expect(supabase.questions[1].delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the row when Storage removal fails', async () => {
+    const supabase = createSupabaseMock([{ data: documentRow(), error: null }]);
+    supabase.removeStorageObject.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'storage unavailable' },
+    });
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+    const response = await DELETE(deleteRequest(), context());
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'INTERNAL_ERROR' },
+    });
+    expect(supabase.questions).toHaveLength(1);
+    expect(supabase.questions[0].delete).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a document owned by another session without touching Storage', async () => {
+    const supabase = createSupabaseMock([
+      { data: null, error: null },
+      { data: null, error: null },
+    ]);
+    vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+    vi.mocked(readSessionId).mockReturnValue(OTHER_SESSION_ID);
+
+    const response = await DELETE(deleteRequest(), context());
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'NOT_FOUND' },
+    });
+    expect(supabase.questions[0].eq).toHaveBeenCalledWith(
+      'session_id',
+      OTHER_SESSION_ID,
+    );
+    expect(supabase.removeStorageObject).not.toHaveBeenCalled();
+    expect(supabase.questions[0].delete).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 without querying when there is no session cookie', async () => {
+    vi.mocked(readSessionId).mockReturnValue(null);
+
+    const response = await DELETE(deleteRequest(), context());
+
+    expect(response.status).toBe(404);
+    expect(getServiceClient).not.toHaveBeenCalled();
+  });
+
+  it('rejects a cross-origin delete before touching the database', async () => {
+    const response = await DELETE(
+      deleteRequest('https://evil.example'),
+      context(),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'FORBIDDEN' },
+    });
     expect(getServiceClient).not.toHaveBeenCalled();
   });
 });

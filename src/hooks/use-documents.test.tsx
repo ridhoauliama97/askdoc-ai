@@ -63,6 +63,13 @@ function isUploadUrlPost(input: unknown) {
   return String(input) === `/api/documents/${DOCUMENT_ID}/upload-url`;
 }
 
+function isDocumentDelete(input: unknown, init?: RequestInit) {
+  return (
+    String(input) === `/api/documents/${DOCUMENT_ID}` &&
+    init?.method === 'DELETE'
+  );
+}
+
 function pdfFile() {
   return new File(['%PDF-1.7\n'], 'dokumen.pdf', {
     type: 'application/pdf',
@@ -500,5 +507,104 @@ describe('useDocuments', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes a document and removes it from the list', async () => {
+    const otherDocument: DocumentListItem = {
+      ...uploadedDocument,
+      id: '11111111-1111-4111-8111-111111111111',
+      fileName: 'lain.pdf',
+      status: 'ready',
+    };
+
+    fetchMock.mockImplementation(async (input, init) => {
+      if (isDocumentsGet(input, init)) {
+        return jsonResponse({ documents: [uploadedDocument, otherDocument] });
+      }
+
+      if (isDocumentDelete(input, init)) {
+        return { ok: true, status: 204 } as Response;
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const { result } = await renderDocumentsHook();
+    fetchMock.mockClear();
+
+    let deleted = false;
+
+    await act(async () => {
+      deleted = await result.current.deleteDocument(DOCUMENT_ID);
+    });
+
+    expect(deleted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/documents/${DOCUMENT_ID}`,
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    expect(result.current.documents).toEqual([otherDocument]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('keeps the document and shows an error when deletion fails', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (isDocumentsGet(input, init)) {
+        return jsonResponse({ documents: [uploadedDocument] });
+      }
+
+      if (isDocumentDelete(input, init)) {
+        return jsonResponse(
+          { error: { code: 'INTERNAL_ERROR', message: 'Terjadi kesalahan pada server.' } },
+          500,
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const { result } = await renderDocumentsHook();
+    fetchMock.mockClear();
+
+    let deleted = true;
+
+    await act(async () => {
+      deleted = await result.current.deleteDocument(DOCUMENT_ID);
+    });
+
+    expect(deleted).toBe(false);
+    expect(result.current.documents).toEqual([uploadedDocument]);
+    expect(toastError).toHaveBeenCalledWith(
+      'Terjadi kesalahan pada server.',
+    );
+  });
+
+  it('does not remove the document when the delete request throws', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (isDocumentsGet(input, init)) {
+        return jsonResponse({ documents: [uploadedDocument] });
+      }
+
+      if (isDocumentDelete(input, init)) {
+        throw new Error('network down');
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const { result } = await renderDocumentsHook();
+    fetchMock.mockClear();
+
+    let deleted = true;
+
+    await act(async () => {
+      deleted = await result.current.deleteDocument(DOCUMENT_ID);
+    });
+
+    expect(deleted).toBe(false);
+    expect(result.current.documents).toEqual([uploadedDocument]);
+    expect(toastError).toHaveBeenCalledWith(
+      'Gagal menghapus dokumen. Coba lagi.',
+    );
   });
 });

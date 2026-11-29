@@ -150,4 +150,54 @@ describe('DocumentCard', () => {
 
     expect(screen.getByText('Sisa kurang dari 1 menit')).toBeInTheDocument();
   });
+
+  it('asks for confirmation before deleting a document', async () => {
+    const onDelete = vi.fn();
+    const onSelect = vi.fn();
+
+    render(
+      <DocumentCard
+        document={document}
+        onDelete={onDelete}
+        onSelect={onSelect}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Hapus peraturan-perusahaan.pdf',
+      }),
+    );
+
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Hapus dokumen' }));
+
+    expect(onDelete).toHaveBeenCalledWith(document.id);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('does not delete when the confirmation is cancelled', async () => {
+    const onDelete = vi.fn();
+
+    render(<DocumentCard document={document} onDelete={onDelete} />);
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Hapus peraturan-perusahaan.pdf',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Batal' }));
+
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it('does not render a delete action without a handler', () => {
+    render(<DocumentCard document={document} />);
+
+    expect(
+      screen.queryByRole('button', { name: /Hapus/ }),
+    ).not.toBeInTheDocument();
+  });
 });

@@ -28,6 +28,7 @@ type DocumentSidebarProps = {
   error?: string | null;
   onRetry?: () => void;
   onResume?: (id: string) => void;
+  onDelete?: (id: string) => void;
   onResumeError?: () => void;
   ingestError?: IngestError | null;
   resumeDisabled?: boolean;
@@ -44,6 +45,7 @@ export function DocumentSidebar({
   error = null,
   onRetry,
   onResume,
+  onDelete,
   onResumeError,
   ingestError = null,
   resumeDisabled = false,
@@ -166,6 +168,7 @@ export function DocumentSidebar({
                   selected={document.id === selectedId}
                   onSelect={onSelect}
                   onResume={onResume}
+                  onDelete={onDelete}
                   resumeDisabled={resumeDisabled}
                 />
               ))}

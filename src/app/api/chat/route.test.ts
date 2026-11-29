@@ -366,6 +366,10 @@ describe('POST /api/chat', () => {
     expect(rows[0].id).toMatch(UUID_PATTERN);
     expect(rows[1].id).toMatch(UUID_PATTERN);
     expect(rows[0].id).not.toBe(rows[1].id);
+    expect(supabase.questions[0].gt).toHaveBeenCalledWith(
+      'expires_at',
+      expect.any(String),
+    );
   });
 
   it('calls streamText with the grounded instructions and full chunk content', async () => {

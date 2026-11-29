@@ -23,6 +23,7 @@ export function AppShell() {
     error,
     refresh,
     uploadPdf,
+    deleteDocument,
     updateDocumentProgress,
   } = useDocuments();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -145,6 +146,7 @@ export function AppShell() {
               error={error}
               onRetry={() => void refresh()}
               onResume={resumeDocument}
+              onDelete={(id) => void deleteDocument(id)}
               onResumeError={() => void resumeIngest()}
               ingestError={ingestError}
               resumeDisabled={isIngesting}
@@ -172,6 +174,7 @@ export function AppShell() {
             error={error}
             onRetry={() => void refresh()}
             onResume={resumeDocument}
+            onDelete={(id) => void deleteDocument(id)}
             onResumeError={() => void resumeIngest()}
             ingestError={ingestError}
             resumeDisabled={isIngesting}

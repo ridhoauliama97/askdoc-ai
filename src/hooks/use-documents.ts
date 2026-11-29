@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { getBrowserClient } from '@/lib/supabase/browser';
 import type { DocumentListItem, DocumentStatus } from '@/lib/types';
 import {
+  DELETE_DOCUMENT_MESSAGE,
   DOCUMENTS_LOAD_MESSAGE,
   PDF_CONTENT_TYPE,
   UPLOAD_GENERIC_MESSAGE,
@@ -279,5 +280,40 @@ export function useDocuments() {
     [refresh],
   );
 
-  return { documents, loading, error, refresh, uploadPdf, updateDocumentProgress };
+  const deleteDocument = useCallback(
+    async (documentId: string): Promise<boolean> => {
+      try {
+        const response = await fetch(`${DOCUMENTS_ENDPOINT}/${documentId}`, {
+          method: 'DELETE',
+        });
+
+        if (!response.ok) {
+          toast.error(await readErrorMessage(response));
+          return false;
+        }
+
+        if (mountedRef.current) {
+          setDocuments((current) =>
+            current.filter((document) => document.id !== documentId),
+          );
+        }
+
+        return true;
+      } catch {
+        toast.error(DELETE_DOCUMENT_MESSAGE);
+        return false;
+      }
+    },
+    [],
+  );
+
+  return {
+    documents,
+    loading,
+    error,
+    refresh,
+    uploadPdf,
+    deleteDocument,
+    updateDocumentProgress,
+  };
 }

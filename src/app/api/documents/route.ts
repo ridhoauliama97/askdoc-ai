@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import {
+  cleanupExpiredForSession,
+  createSupabaseCleanupDeps,
+} from '@/lib/cleanup';
+import {
   SIGNED_UPLOAD_LIMIT,
   SIGNED_UPLOAD_WINDOW_SECONDS,
   STORAGE_BUCKET,
@@ -44,6 +48,21 @@ export async function GET(request: NextRequest) {
     }
 
     const supabase = getServiceClient();
+
+    try {
+      await cleanupExpiredForSession(
+        sessionId,
+        createSupabaseCleanupDeps(supabase),
+      );
+    } catch (error) {
+      // Lazy cleanup is best effort: an expired file that cannot be removed
+      // now is retried by the daily cron, while the list still renders.
+      console.error('Lazy session cleanup failed.', {
+        sessionId,
+        reason: error instanceof Error ? error.message : 'unknown',
+      });
+    }
+
     const { data, error } = await supabase
       .from('rag_documents')
       .select('*')
