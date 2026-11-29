@@ -1,12 +1,38 @@
-# Ask Doc AI
+# AskDoc AI
 
-Ask Doc AI is a portfolio demo for question answering over PDF documents. A visitor uploads a PDF, asks a question in natural language, and gets a streamed answer that is grounded only in that document. Answers include clickable page citations that open the PDF at the cited page.
+<p align="center">
+  <img src="docs/screenshots/hero-chat.png" alt="AskDoc AI answering a question about a PDF with inline page citations" width="100%">
+</p>
 
-The app is a single-tenant demo with **no login**. Each browser gets an anonymous session via an `httpOnly` cookie, and every document, chunk, message, and stored file expires after **24 hours**.
+<p align="center">
+  <img src="docs/screenshots/pdf-preview.png" alt="PDF preview opened at the cited page" width="70%">
+  <img src="docs/screenshots/mobile-sidebar.png" alt="AskDoc AI mobile sidebar" width="22%">
+</p>
+
+<p align="center">
+  <a href="https://askdoc-ai-mu.vercel.app"><strong>Live demo</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/ridhoauliama97/askdoc-ai">Source code</a>
+</p>
+
+AskDoc AI is a full-stack **Retrieval-Augmented Generation (RAG)** portfolio project for PDF question answering. A visitor uploads a document, asks a question in natural language, and gets a streamed answer grounded only in that document. Answers render as Markdown, and every `[Halaman N]` marker is a clickable citation that opens the PDF at the cited page.
+
+The project focuses on the engineering behind a dependable document assistant rather than a prompt wrapper: page-aware extraction and chunking, vector search with pgvector, resumable ingestion, server-side citation validation, per-visitor isolation, and a 24-hour retention model. It is designed to be tried immediately, without creating an account.
+
+## What this project demonstrates
+
+- **End-to-end RAG:** PDF upload → page-aware extraction → chunking → Gemini embeddings → pgvector/HNSW retrieval → grounded Gemini answer with page citations.
+- **Resumable ingestion:** extraction and embedding are separate stages with visible progress; closing the tab or hitting a rate limit does not lose completed work.
+- **Grounded answers:** the model only sees retrieved context, invalid page citations are stripped before streaming and persistence, and an empty retrieval returns a fixed "not found in the document" answer.
+- **Conversational retrieval:** follow-up questions reuse recent user turns, small documents are answered from their full context, and broad summary questions use a document-wide sampled context.
+- **Product constraints:** anonymous per-browser sessions, private storage, Postgres-backed rate limits and quotas, 5 active documents per session, 15 MB / 100 page limits, and automatic 24-hour cleanup.
+- **Safe rendering:** assistant output is rendered as GitHub-flavored Markdown; raw HTML and remote images are never rendered.
+
+**Stack:** Next.js 16 App Router, TypeScript, Tailwind CSS + shadcn/ui, Vercel AI SDK with Google Gemini, Supabase Postgres + pgvector + Storage, `unpdf`, `react-pdf`, and Vitest.
 
 > **Deployment status:** production is live at **https://askdoc-ai-mu.vercel.app**. The requested `https://askdoc-ai.vercel.app` is already owned by another Vercel account, so Vercel assigned the `-mu` suffix. Pushes to `main` deploy through the Vercel Git integration, and GitHub Actions runs the CI checks. See [Verification status](#verification-status).
 
-## Overview
+## How the RAG pipeline works
 
 - **Upload:** the browser requests a signed upload URL from the Next.js API, then uploads the PDF directly to a private Supabase Storage bucket. File bytes do not pass through Vercel's request-body limit.
 - **Ingestion:** extraction, chunking, and embedding run in resumable phases. Chunks are written first with `embedding = NULL`; later ingest calls embed the remaining batches, so closing the tab does not lose progress.
@@ -23,7 +49,6 @@ The app is a single-tenant demo with **no login**. Each browser gets an anonymou
 - Answers render Markdown (bold, lists, headings, tables) safely; raw HTML and remote images are never rendered.
 - Click a source chip to open the PDF preview at that page. The separate "Sumber:" row is hidden when every source page is already cited inline.
 - Follow-up questions reuse recent user turns for retrieval, and small documents are answered from their full context.
-- One chat thread per document, persisted for the lifetime of the document.
 - One chat thread per document, persisted for the lifetime of the document.
 - Remaining-time indicators, expiry states, and document deletion in the UI.
 - Per-IP rate limits and global daily quotas backed by Postgres (no in-memory counters).
