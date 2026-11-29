@@ -70,6 +70,27 @@ function collectSources(parts: RagUIMessage['parts']): RagSource[] {
   return sources;
 }
 
+/** Pages cited inline with `[Halaman N]` markers in the raw text parts. */
+function collectInlineCitedPages(parts: RagUIMessage['parts']): Set<number> {
+  const pages = new Set<number>();
+
+  for (const part of parts) {
+    if (part.type !== 'text') {
+      continue;
+    }
+
+    for (const match of part.text.matchAll(CITATION_MARKER_RE)) {
+      const page = Number(match[1]);
+
+      if (isValidPageNumber(page)) {
+        pages.add(page);
+      }
+    }
+  }
+
+  return pages;
+}
+
 /**
  * Turn `[Halaman N]` into a Markdown link (`[Halaman N](citation:N)`) only
  * when N is among the retrieval sources. Invalid markers stay as plain text:
@@ -296,7 +317,8 @@ const MARKDOWN_COMPONENTS: Components = {
 /**
  * Renders one chat message. Assistant `text` parts render as GFM Markdown with
  * `[Halaman N]` markers as clickable chips; `data-sources` renders a
- * `SourceCitation` "Sumber:" row (deduplicated per page); unknown parts ignored.
+ * `SourceCitation` "Sumber:" row only when at least one source page is not
+ * cited inline; unknown parts ignored.
  */
 export function ChatMessage({
   message,
@@ -308,6 +330,11 @@ export function ChatMessage({
   const isUser = message.role === 'user';
   const sources = collectSources(message.parts);
   const knownPages = new Set(sources.map((source) => source.page));
+  const inlineCitedPages = collectInlineCitedPages(message.parts);
+  // Hide the row only when every source page is already visible as an inline
+  // chip; if any page is uncited, keep the row so it stays reachable.
+  const showSourceRow =
+    !isUser && sources.some((source) => !inlineCitedPages.has(source.page));
   const citationContext: CitationContextValue = { knownPages, onOpenPage };
   const textParts = message.parts.filter(
     (part): part is Extract<RagUIMessage['parts'][number], { type: 'text' }> =>
@@ -345,7 +372,7 @@ export function ChatMessage({
                 ))}
               </CitationContext.Provider>
             )}
-        {!isUser ? (
+        {showSourceRow ? (
           <SourceCitation sources={sources} onOpenPage={onOpenPage ?? noop} />
         ) : null}
       </div>

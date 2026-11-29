@@ -56,10 +56,10 @@ export function buildDocumentContext(
  * Extra instruction for summary/meta questions. Those questions ask about the
  * whole document and are answered from broad chunk sampling instead of
  * similarity retrieval, so the model must group the sampled pages and cite
- * each main point.
+ * each main section without repeating the same page on every bullet.
  */
 export const SUMMARY_INSTRUCTION =
-  'Pengguna meminta ringkasan seluruh dokumen. Rangkum poin-poin utama dari konteks, kelompokkan per bagian jika memungkinkan, dan sertakan [Halaman N] pada setiap poin. Jangan menambahkan fakta di luar konteks. Jika konteks tidak mencukupi, sebutkan bagian yang tidak tersedia.';
+  'Pengguna meminta ringkasan seluruh dokumen. Rangkum poin-poin utama dari konteks, kelompokkan per bagian jika memungkinkan, dan sertakan [Halaman N] pada setiap bagian. Untuk ringkasan, cukup satu sitasi halaman per bagian/paragraf; jangan mengulang halaman yang sama di setiap bullet. Jangan menambahkan fakta di luar konteks. Jika konteks tidak mencukupi, sebutkan bagian yang tidak tersedia.';
 
 /**
  * Whole-document wording. These phrases are strong enough to mean a summary

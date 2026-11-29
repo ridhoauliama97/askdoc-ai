@@ -54,8 +54,11 @@ describe('SYSTEM_PROMPT', () => {
   });
 });
 
+const SUMMARY_CITATION_RULE =
+  'Untuk ringkasan, cukup satu sitasi halaman per bagian/paragraf; jangan mengulang halaman yang sama di setiap bullet.';
+
 describe('SUMMARY_INSTRUCTION', () => {
-  it('asks for grouped main points with one citation per point', () => {
+  it('asks for grouped main points with citations', () => {
     expect(SUMMARY_INSTRUCTION).toContain(
       'Rangkum poin-poin utama dari konteks',
     );
@@ -66,6 +69,14 @@ describe('SUMMARY_INSTRUCTION', () => {
     expect(SUMMARY_INSTRUCTION).toContain(
       'sebutkan bagian yang tidak tersedia',
     );
+  });
+
+  it('asks for one citation per section instead of repeating pages', () => {
+    expect(SUMMARY_INSTRUCTION).toContain(SUMMARY_CITATION_RULE);
+  });
+
+  it('keeps the summary citation rule out of factual answers', () => {
+    expect(SYSTEM_PROMPT).not.toContain(SUMMARY_CITATION_RULE);
   });
 });
 

@@ -60,7 +60,7 @@ const MESSAGES_WITH_SOURCE: RagUIMessage[] = [
       id: 'sources',
       data: [{ chunkId: 1, page: 4, excerpt: 'cuti', similarity: 0.9 }],
     },
-    { type: 'text', text: 'Empat hari kerja [Halaman 4].' },
+    { type: 'text', text: 'Empat hari kerja.' },
   ]),
 ];
 
@@ -488,7 +488,7 @@ describe('ChatPanel PDF preview wiring', () => {
                 id: 'sources',
                 data: [{ chunkId: 1, page: 4, excerpt: 'cuti', similarity: 0.9 }],
               },
-              { type: 'text', text: 'Empat hari kerja [Halaman 4].' },
+              { type: 'text', text: 'Empat hari kerja.' },
             ]),
           ]),
         );

@@ -111,6 +111,87 @@ describe('ChatMessage citation markers', () => {
   });
 });
 
+describe('ChatMessage source row de-duplication', () => {
+  it('hides the source row when the only source page is cited inline', () => {
+    render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources('Cuti empat hari [Halaman 14].', [source()]),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText('Sumber:')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /\[Halaman 14\]/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the source row when only some source pages are cited inline', () => {
+    const sources = [source({ page: 14 }), source({ chunkId: 2, page: 21 })];
+
+    render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources('Cuti empat hari [Halaman 14].', sources),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Sumber:')).toBeInTheDocument();
+    expect(screen.getByText('Sumber: Hal. 14, 21')).toBeInTheDocument();
+  });
+
+  it('hides the source row when every source page is cited inline', () => {
+    const sources = [source({ page: 14 }), source({ chunkId: 2, page: 21 })];
+
+    render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources('- Cuti [Halaman 14]\n- Gaji [Halaman 21]', sources),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText('Sumber:')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /\[Halaman 14\]/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /\[Halaman 21\]/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the source row when no source page is cited inline', () => {
+    render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources('Cuti empat hari tanpa sitasi.', [source()]),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Sumber:')).toBeInTheDocument();
+  });
+
+  it('renders no source row when the message has no sources', () => {
+    render(
+      <ChatMessage
+        message={assistantMessage([
+          { type: 'text', text: 'Cuti empat hari [Halaman 14].' },
+        ])}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText('Sumber:')).not.toBeInTheDocument();
+  });
+});
+
 describe('ChatMessage Markdown rendering', () => {
   it('renders bold, italic, headings, and lists as elements', () => {
     render(
