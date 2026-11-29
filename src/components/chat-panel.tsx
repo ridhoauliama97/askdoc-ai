@@ -24,7 +24,6 @@ import { cn } from '@/lib/utils';
 export const NO_SELECTION_COPY =
   'Pilih dokumen di kiri, lalu tanyakan apa saja tentang isinya.';
 
-const FILE_URL_EXPIRED_MESSAGE = 'Dokumen sudah kedaluwarsa dan dihapus.';
 const FILE_URL_RATE_LIMITED_MESSAGE =
   'Terlalu banyak permintaan. Coba lagi sebentar lagi.';
 const FILE_URL_GENERIC_MESSAGE = 'PDF tidak dapat ditampilkan. Coba lagi.';
@@ -53,7 +52,7 @@ async function readFileUrlErrorMessage(response: Response): Promise<string> {
   const code = body.error?.code;
 
   if (response.status === 410 || code === 'DOC_EXPIRED') {
-    return FILE_URL_EXPIRED_MESSAGE;
+    return CHAT_EXPIRED_MESSAGE;
   }
 
   if (response.status === 429 || code === 'RATE_LIMITED') {

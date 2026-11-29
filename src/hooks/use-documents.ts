@@ -25,6 +25,8 @@ const STORAGE_BUCKET = 'rag-documents';
 
 export const DOCUMENTS_POLL_INTERVAL_MS = 5_000;
 
+const MAX_REMEMBERED_EXPIRED_DOCUMENTS = 10;
+
 type DocumentsResponse = {
   documents?: DocumentListItem[];
 };
@@ -104,6 +106,29 @@ function mergeDocumentList(
   });
 }
 
+/**
+ * The server only drops a listed row when it expires, so a previously active
+ * row that disappears is remembered as expired (without trusting the client
+ * clock to agree with the database deadline). Rows that arrive already past
+ * their local expiry are recorded too.
+ */
+function collectExpiredDocuments(
+  previous: DocumentListItem[],
+  incoming: DocumentListItem[],
+  activeIds: Set<string>,
+): DocumentListItem[] {
+  const removed = previous.filter(
+    (document) => !activeIds.has(document.id),
+  );
+  const arrivedExpired = incoming.filter(
+    (document) =>
+      !activeIds.has(document.id) && isDocumentExpired(document.expiresAt),
+  );
+  const expired = [...removed, ...arrivedExpired];
+
+  return [...new Map(expired.map((document) => [document.id, document])).values()];
+}
+
 async function fetchDocumentList(): Promise<DocumentListItem[] | null> {
   try {
     const response = await fetch(DOCUMENTS_ENDPOINT, { cache: 'no-store' });
@@ -126,10 +151,18 @@ async function fetchDocumentList(): Promise<DocumentListItem[] | null> {
 
 export function useDocuments() {
   const [documents, setDocuments] = useState<DocumentListItem[]>([]);
+  const [expiredDocuments, setExpiredDocuments] = useState<
+    DocumentListItem[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const nowMs = useNow();
   const mountedRef = useRef(true);
+  const documentsRef = useRef<DocumentListItem[]>([]);
+
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
 
   const applyDocumentList = useCallback(
     (nextDocuments: DocumentListItem[] | null) => {
@@ -138,13 +171,36 @@ export function useDocuments() {
       }
 
       if (nextDocuments) {
+        const activeDocuments = nextDocuments.filter(
+          (document) => !isDocumentExpired(document.expiresAt),
+        );
+        const activeIds = new Set(
+          activeDocuments.map((document) => document.id),
+        );
+        const newlyExpired = collectExpiredDocuments(
+          documentsRef.current,
+          nextDocuments,
+          activeIds,
+        );
+
+        if (newlyExpired.length > 0) {
+          setExpiredDocuments((current) => {
+            const merged = new Map(
+              current.map((document) => [document.id, document]),
+            );
+
+            for (const document of newlyExpired) {
+              merged.set(document.id, document);
+            }
+
+            return [...merged.values()].slice(
+              -MAX_REMEMBERED_EXPIRED_DOCUMENTS,
+            );
+          });
+        }
+
         setDocuments((current) =>
-          mergeDocumentList(
-            current,
-            nextDocuments.filter(
-              (document) => !isDocumentExpired(document.expiresAt),
-            ),
-          ),
+          mergeDocumentList(current, activeDocuments),
         );
         setError(null);
       } else {
@@ -328,6 +384,7 @@ export function useDocuments() {
 
   return {
     documents,
+    expiredDocuments,
     loading,
     error,
     refresh,

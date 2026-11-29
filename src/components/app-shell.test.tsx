@@ -44,6 +44,7 @@ type IngestErrorState = {
 function hookState(
   overrides: Partial<{
     documents: DocumentListItem[];
+    expiredDocuments: DocumentListItem[];
     loading: boolean;
     error: string | null;
     refresh: () => Promise<void>;
@@ -62,6 +63,7 @@ function hookState(
 ) {
   return {
     documents: [],
+    expiredDocuments: [],
     loading: false,
     error: null,
     refresh: vi.fn(),
@@ -417,13 +419,199 @@ describe('AppShell', () => {
       screen.getByText('Dokumen sudah kedaluwarsa dan dihapus.'),
     ).toBeInTheDocument();
 
-    useDocumentsMock.mockReturnValue(hookState({ documents: [] }));
+    useDocumentsMock.mockReturnValue(
+      hookState({
+        documents: [],
+        expiredDocuments: [expiringDocument],
+      }),
+    );
     rerender(<AppShell />);
 
     expect(
       screen.getByText('Dokumen sudah kedaluwarsa dan dihapus.'),
     ).toBeInTheDocument();
     expect(screen.getByLabelText('Pertanyaan')).toBeDisabled();
+  });
+
+  it('keeps the expired state at the server expiry for an uploaded document', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
+
+    const uploadPdf = vi.fn().mockResolvedValue(document.id);
+
+    useDocumentsMock.mockReturnValue(hookState({ uploadPdf }));
+
+    const { container, rerender } = render(<AppShell />);
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+
+    fireEvent.change(input!, {
+      target: {
+        files: [
+          new File(['%PDF-1.7'], 'peraturan-perusahaan.pdf', {
+            type: 'application/pdf',
+          }),
+        ],
+      },
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // The server TTL starts when the row is created, before the upload
+    // finishes, so the authoritative expiry is earlier than upload + 24h.
+    const serverRow: DocumentListItem = {
+      ...document,
+      expiresAt: '2026-11-22T10:01:00.000Z',
+    };
+
+    useDocumentsMock.mockReturnValue(
+      hookState({ documents: [serverRow], uploadPdf }),
+    );
+    rerender(<AppShell />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    expect(
+      screen.getByText('Dokumen sudah kedaluwarsa dan dihapus.'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Pertanyaan')).toBeDisabled();
+
+    useDocumentsMock.mockReturnValue(
+      hookState({
+        documents: [],
+        expiredDocuments: [serverRow],
+        uploadPdf,
+      }),
+    );
+    rerender(<AppShell />);
+
+    expect(
+      screen.getByText('Dokumen sudah kedaluwarsa dan dihapus.'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Pertanyaan')).toBeDisabled();
+  });
+
+  it('clears the chat after deleting the selected document', async () => {
+    const deleteDocument = vi.fn().mockResolvedValue(true);
+
+    useDocumentsMock.mockReturnValue(
+      hookState({ documents: [document], deleteDocument }),
+    );
+
+    render(<AppShell />);
+
+    fireEvent.click(screen.getByText('peraturan-perusahaan.pdf'));
+
+    expect(
+      screen.getByRole('heading', { name: 'peraturan-perusahaan.pdf' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Hapus peraturan-perusahaan.pdf',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Hapus dokumen' }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('heading', { name: 'Pilih dokumen' }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByText(
+        'Pilih dokumen di kiri, lalu tanyakan apa saja tentang isinya.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('clears the selection from the expired chat action', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-22T10:00:00.000Z'));
+
+    const expiringDocument: DocumentListItem = {
+      ...document,
+      expiresAt: '2026-11-22T10:01:00.000Z',
+    };
+
+    useDocumentsMock.mockReturnValue(
+      hookState({ documents: [expiringDocument] }),
+    );
+
+    render(<AppShell />);
+
+    fireEvent.click(screen.getByText('peraturan-perusahaan.pdf'));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pilih dokumen lain' }));
+
+    expect(
+      screen.getByRole('heading', { name: 'Pilih dokumen' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Pilih dokumen di kiri, lalu tanyakan apa saja tentang isinya.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('does not clear a newer selection when an earlier delete resolves', async () => {
+    const otherDocument: DocumentListItem = {
+      ...document,
+      id: '11111111-1111-4111-8111-111111111111',
+      fileName: 'lain.pdf',
+    };
+    let resolveDelete: (deleted: boolean) => void = () => {};
+    const deleteDocument = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+
+    useDocumentsMock.mockReturnValue(
+      hookState({ documents: [document, otherDocument], deleteDocument }),
+    );
+
+    render(<AppShell />);
+
+    fireEvent.click(screen.getByText('peraturan-perusahaan.pdf'));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Hapus peraturan-perusahaan.pdf',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Hapus dokumen' }),
+    );
+
+    fireEvent.click(screen.getByText('lain.pdf'));
+
+    expect(
+      screen.getByRole('heading', { name: 'lain.pdf' }),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveDelete(true);
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByRole('heading', { name: 'lain.pdf' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'Pilih dokumen' }),
+    ).not.toBeInTheDocument();
   });
 
   it('confirms and deletes a document from the sidebar', async () => {

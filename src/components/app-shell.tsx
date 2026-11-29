@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PanelLeft } from 'lucide-react';
 import { ChatPanel } from '@/components/chat-panel';
 import { DocumentSidebar } from '@/components/document-sidebar';
@@ -14,30 +14,12 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import { useDocuments } from '@/hooks/use-documents';
-import { useExpiryState } from '@/hooks/use-expiry-state';
 import { useIngest } from '@/hooks/use-ingest';
-import type { DocumentListItem, DocumentStatus } from '@/lib/types';
-import { DOCUMENT_TTL_HOURS } from '@/lib/upload';
-
-type SelectionSnapshot = {
-  id: string;
-  fileName: string;
-  status: DocumentStatus;
-  expiresAt: string;
-};
-
-function toSelectionSnapshot(document: DocumentListItem): SelectionSnapshot {
-  return {
-    id: document.id,
-    fileName: document.fileName,
-    status: document.status,
-    expiresAt: document.expiresAt,
-  };
-}
 
 export function AppShell() {
   const {
     documents,
+    expiredDocuments,
     loading,
     error,
     refresh,
@@ -46,8 +28,7 @@ export function AppShell() {
     updateDocumentProgress,
   } = useDocuments();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedSnapshot, setSelectedSnapshot] =
-    useState<SelectionSnapshot | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [optimisticParsingIds, setOptimisticParsingIds] = useState<string[]>(
@@ -75,15 +56,14 @@ export function AppShell() {
   const selectedDocument =
     displayDocuments.find((document) => document.id === selectedId) ?? null;
 
-  // The snapshot captured at selection time lets a polling refresh that
-  // drops the document at expiry still show the friendly expired state.
-  const snapshotExpiry = useExpiryState(selectedSnapshot?.expiresAt ?? null);
+  // The list hook remembers rows that a poll dropped at their authoritative
+  // expiry, so the selected chat can keep the friendly expired state.
   const expiredSelection =
-    selectedId !== null &&
-    selectedSnapshot?.id === selectedId &&
-    snapshotExpiry.expired
-      ? selectedSnapshot
-      : null;
+    selectedId === null
+      ? null
+      : (expiredDocuments.find(
+          (document) => document.id === selectedId,
+        ) ?? null);
   const chatDocument = selectedDocument ?? expiredSelection;
 
   useEffect(() => {
@@ -104,34 +84,32 @@ export function AppShell() {
     }
   }, [ingestError, refresh]);
 
-  function selectDocument(id: string) {
-    const document = displayDocuments.find((item) => item.id === id);
-
+  function updateSelection(id: string | null) {
+    selectedIdRef.current = id;
     setSelectedId(id);
-    setSelectedSnapshot(document ? toSelectionSnapshot(document) : null);
+  }
+
+  function selectDocument(id: string) {
+    updateSelection(id);
     setIsSidebarOpen(false);
   }
 
   function resumeDocument(id: string) {
-    const document = displayDocuments.find((item) => item.id === id);
-
-    setSelectedId(id);
-    setSelectedSnapshot(document ? toSelectionSnapshot(document) : null);
+    updateSelection(id);
     setIsSidebarOpen(false);
     void startIngest(id);
   }
 
   function chooseAnotherDocument() {
-    setSelectedId(null);
-    setSelectedSnapshot(null);
+    updateSelection(null);
   }
 
   async function handleDelete(id: string) {
     const deleted = await deleteDocument(id);
 
-    if (deleted && id === selectedId) {
-      setSelectedId(null);
-      setSelectedSnapshot(null);
+    // The user may have selected another document while DELETE was in flight.
+    if (deleted && selectedIdRef.current === id) {
+      updateSelection(null);
     }
   }
 
@@ -155,15 +133,7 @@ export function AppShell() {
 
       if (documentId) {
         markParsing(documentId);
-        setSelectedId(documentId);
-        setSelectedSnapshot({
-          id: documentId,
-          fileName: file.name,
-          status: 'parsing',
-          expiresAt: new Date(
-            Date.now() + DOCUMENT_TTL_HOURS * 60 * 60 * 1_000,
-          ).toISOString(),
-        });
+        updateSelection(documentId);
         setIsSidebarOpen(false);
         void startIngest(documentId);
       }

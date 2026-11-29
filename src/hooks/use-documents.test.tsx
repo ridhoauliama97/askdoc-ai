@@ -435,7 +435,7 @@ describe('useDocuments', () => {
     const expiringDocument: DocumentListItem = {
       ...uploadedDocument,
       status: 'ready',
-      expiresAt: '2026-11-22T10:02:00.000Z',
+      expiresAt: '2026-11-22T10:00:10.000Z',
     };
 
     let documents: DocumentListItem[] = [expiringDocument];
@@ -466,6 +466,7 @@ describe('useDocuments', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(result.current.documents).toEqual([]);
+    expect(result.current.expiredDocuments).toEqual([expiringDocument]);
   });
 
   it('omits a document whose expiry has already passed when it loads', async () => {
@@ -479,6 +480,43 @@ describe('useDocuments', () => {
     const { result } = await renderDocumentsHook();
 
     expect(result.current.documents).toEqual([]);
+  });
+
+  it('filters an already-expired row out of a refresh response', async () => {
+    const activeDocument: DocumentListItem = {
+      ...uploadedDocument,
+      id: DOCUMENT_ID,
+      expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1_000).toISOString(),
+    };
+    const expiredDocument: DocumentListItem = {
+      ...uploadedDocument,
+      id: '11111111-1111-4111-8111-111111111111',
+      fileName: 'lama.pdf',
+      expiresAt: '2020-01-01T00:00:00.000Z',
+    };
+
+    let documents: DocumentListItem[] = [activeDocument];
+
+    fetchMock.mockImplementation(async (input, init) => {
+      if (isDocumentsGet(input, init)) {
+        return jsonResponse({ documents });
+      }
+
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const { result } = await renderDocumentsHook();
+
+    expect(result.current.documents).toEqual([activeDocument]);
+
+    documents = [activeDocument, expiredDocument];
+
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    expect(result.current.documents).toEqual([activeDocument]);
+    expect(result.current.expiredDocuments).toEqual([expiredDocument]);
   });
 
   it('does not poll when no document is processing', async () => {
