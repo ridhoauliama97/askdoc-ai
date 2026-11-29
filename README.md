@@ -133,7 +133,7 @@ pnpm dev
 
 Open <http://localhost:3000>. `predev` copies the pdf.js worker to `public/pdf.worker.min.mjs`; the file is generated and gitignored.
 
-Before pushing, run the same checks as CI:
+Before pushing, run the full local check suite:
 
 ```bash
 pnpm lint
@@ -157,28 +157,37 @@ pnpm build
 | `RATE_LIMIT_SALT` | Random string used to hash client IPs for rate limits. Generate with `openssl rand -hex 32`. |
 | `CRON_SECRET` | Shared secret for `Authorization: Bearer ...` on `/api/cron/cleanup`. Generate with `openssl rand -hex 32`. |
 
-### Optional server constants
+### Server env vars with effect
 
-All values below have defaults in `src/lib/env.ts`; override only when you have a reason.
+These are read by the server at runtime. Defaults come from `src/lib/env.ts`; override them only when you have a reason and can accept the related client/schema constraints.
 
-| Variable | Default |
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `GEMINI_CHAT_MODEL` | `gemini-3.5-flash-lite` | Passed to Gemini for chat. |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Must remain compatible with the 768-dimension schema. |
+| `MAX_PDF_BYTES` | `15728640` (15 MB) | Server upload check. The Storage bucket limit and client validation are also 15 MB; raising this alone will not permit larger files. |
+| `MAX_PDF_PAGES` | `100` | Server ingest check. Sidebar copy is hardcoded to 100. |
+| `MAX_CHUNKS_PER_DOC` | `300` | Server ingest check. |
+| `MAX_DOCS_PER_SESSION` | `5` | Server check. Sidebar copy/count is hardcoded to 5. |
+| `INGEST_BATCH_SIZE` | `16` | Embedding batch size. |
+| `MATCH_COUNT` | `5` | Number of chunks retrieved for chat. |
+| `MATCH_THRESHOLD` | `0.35` | Cosine threshold; calibrate with `pnpm calibrate`. |
+| `CHAT_HISTORY_MESSAGES` | `6` | Prior messages sent to the model. |
+| `GLOBAL_DAILY_UPLOADS` | `50` | Global daily quota. |
+| `GLOBAL_DAILY_INGEST_BATCHES` | `1000` | Global daily quota. |
+| `GLOBAL_DAILY_CHATS` | `300` | Global daily quota. |
+| `GLOBAL_ACTIVE_STORAGE_BYTES` | `524288000` (500 MB) | Global active-storage cap. |
+
+### Fixed by schema or client
+
+These names are present in `.env.example` and parsed by `env.ts`, but changing them does not reconfigure the current build:
+
+| Variable | Actual behavior |
 | --- | --- |
-| `GEMINI_CHAT_MODEL` | `gemini-3.5-flash-lite` |
-| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` |
-| `DOC_TTL_HOURS` | `24` |
-| `MAX_PDF_BYTES` | `15728640` (15 MB) |
-| `MAX_PDF_PAGES` | `100` |
-| `MAX_CHUNKS_PER_DOC` | `300` |
-| `MAX_DOCS_PER_SESSION` | `5` |
-| `INGEST_BATCH_SIZE` | `16` |
-| `EMBEDDING_DIMENSIONS` | `768` |
-| `MATCH_COUNT` | `5` |
-| `MATCH_THRESHOLD` | `0.35` |
-| `CHAT_HISTORY_MESSAGES` | `6` |
-| `GLOBAL_DAILY_UPLOADS` | `50` |
-| `GLOBAL_DAILY_INGEST_BATCHES` | `1000` |
-| `GLOBAL_DAILY_CHATS` | `300` |
-| `GLOBAL_ACTIVE_STORAGE_BYTES` | `524288000` (500 MB) |
+| `DOC_TTL_HOURS` | Parsed but unused. Expiry is set by the database default `now() + interval '24 hours'` in migration 001, and the UI displays the hardcoded `DOCUMENT_TTL_HOURS = 24` from `src/lib/upload.ts`. |
+| `EMBEDDING_DIMENSIONS` | Parsed but unused. `src/lib/embeddings.ts` hardcodes 768 dimensions and the database column is `vector(768)`. |
+
+The upload UI limits (15 MB, 100 pages, 5 active documents) are hardcoded in `src/lib/upload.ts` and the sidebar. If you change a server limit, update the matching client constant/copy and the bucket limit (for file size) as well; otherwise the UI and API will disagree.
 
 Do not add a `NEXT_PUBLIC_` prefix to the service role key, Gemini key, rate-limit salt, or cron secret.
 
@@ -255,12 +264,14 @@ The generated types are committed at `src/lib/database.types.ts`. After any sche
 
 With the Supabase MCP server, call `generate_typescript_types` and save the output to `src/lib/database.types.ts`.
 
-With the Supabase CLI:
+With the Supabase CLI (v3), after linking the project (see [Migrations](#migrations)):
 
 ```bash
 supabase login
-supabase gen types typescript --project-id cdkdzfbmaandnrncalmx > src/lib/database.types.ts
+supabase gen types typescript --remote > src/lib/database.types.ts
 ```
+
+`--remote` uses the linked hosted project; on CLI v3 a bare `supabase gen types` targets the local database. If you pin CLI 2.x, use `supabase gen types typescript --project-id <your-project-ref>` instead.
 
 Do not hand-edit the generated file.
 
@@ -300,14 +311,17 @@ apply_migration({ name: "rag_hardening", query: "<contents of 202611220003_rag_h
 
 Verify `get_project_url` immediately before each call.
 
-With the Supabase CLI, link the project and push the files:
+With the Supabase CLI (v3), link the project and push the files. Add `--yes` for a non-interactive run:
 
 ```bash
-supabase link --project-ref cdkdzfbmaandnrncalmx
-supabase db push
+supabase login
+supabase link --project-ref <your-project-ref>
+supabase db push --yes --remote
 ```
 
-**Do not mix histories casually.** The CLI records the local filename prefixes (`202611220001`, etc.), while MCP recorded server timestamps (`20261122032316`, etc.). If a database was migrated by MCP, use MCP to apply follow-up migrations or reconcile the history first; a `supabase db push` may otherwise report drift or try to reapply files.
+`--remote` is required for CLI v3 to target the hosted project; a bare `supabase db push` targets the local stack. If you pin CLI 2.x, use `supabase db push` instead. Do not mix v2 and v3 commands.
+
+**Do not mix histories casually.** The CLI records the local filename prefixes (`202611220001`, etc.), while MCP recorded server timestamps (`20261122032316`, etc.). If a database was migrated by MCP, use MCP to apply follow-up migrations or reconcile the history first; a CLI push may otherwise report drift or try to reapply files.
 
 **Migration 003 is not replay-safe.** It renames `rg_set_updated_at` to `rag_set_updated_at`; running it a second time fails because the old name no longer exists. Apply 003 exactly once. For later changes, create a new migration instead of editing or replaying applied history.
 
@@ -331,7 +345,7 @@ supabase db push
    }
    ```
 
-6. Deploy. Vercel Cron runs at 03:00 UTC on the schedule above and sends `Authorization: Bearer <CRON_SECRET>`. The Hobby plan allows cron jobs only once per day, which matches this schedule. The cleanup route returns 401 without the header.
+6. Deploy. The cleanup cron is scheduled for 03:00 UTC. Hobby cron invocations may start within the scheduled hour (up to ~59 minutes later), so do not depend on exact-minute timing. Vercel sends `Authorization: Bearer <CRON_SECRET>` and the cleanup route returns 401 without the header. The Hobby plan allows cron jobs only once per day, which matches this schedule.
 7. The ingest route exports `maxDuration = 60`. This is within Vercel's limit for the Node.js runtime (Hobby supports up to 300 seconds).
 
 ### Smoke test after deploying
@@ -394,7 +408,7 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 | `FILE_TOO_LARGE` | File exceeds 15 MB. | Compress or split the PDF. The bucket and API both enforce 15 MB. |
 | `AI_RATE_LIMITED` / "Layanan AI sedang sibuk ..." or HTTP 429 | Gemini quota or rate limit. | Check the Gemini API quota/billing for the key, wait, and retry. Embedding calls retry transient 429s; chat streams a friendly error. |
 | PDF preview 404s for `/pdf.worker.min.mjs`, or the viewer stays blank | pdf.js worker missing from `public/`. | Run `pnpm copy:pdf-worker`, confirm `public/pdf.worker.min.mjs` exists, then rebuild/redeploy and hard-refresh the browser. `predev` and `prebuild` normally do this automatically. |
-| `pg_cron` extension missing, migration error, or cleanup job absent | Extension not enabled on the project. | Enable `pg_cron` under **Database → Extensions**, then re-apply the schema migration/job. Verify with the `cron.job` query above. |
+| `pg_cron` extension missing, migration error, or cleanup job absent | Extension not enabled on the project. | Enable `pg_cron` under **Database → Extensions**, then apply only `202611220001_rag_schema.sql` (or just its `cron.schedule` block). Do not replay the whole migration history; migration 003 is one-shot. Verify with the `cron.job` query above. |
 | Storage returns 400/403 "expired" for a PDF or upload | Signed URL expired. Download URLs last 5 minutes; upload URLs are short-lived. | Reopen the preview to request a fresh download URL, or retry the upload so the client requests a new signed upload URL. |
 | MCP migration lands on the wrong project | MCP session is connected to another project. | Stop. Run `get_project_url` and require `https://cdkdzfbmaandnrncalmx.supabase.co` before retrying. Never continue if the URL differs. |
 | `/api/cron/cleanup` returns 401 | Missing or wrong `CRON_SECRET`. | Send `Authorization: Bearer <CRON_SECRET>` and ensure the same value is set in the environment. Vercel adds this header automatically for cron invocations when `CRON_SECRET` is configured. |
@@ -427,7 +441,7 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 
 ## Verification status
 
-- Unit and integration tests run with Vitest; lint, type checking, and the production build are part of the local check suite.
+- Unit and route tests run with Vitest; external services are mocked. They do not include live end-to-end coverage. Lint, type checking, and the production build are part of the local check suite.
 - **Live end-to-end upload/chat/calibration was not run in this workspace.** There is no `.env.local` with Supabase and Gemini credentials here, so the app was verified with tests and a production build rather than against a live project.
 - No production deploy was performed, and this README intentionally contains no invented deployment URL.
 
