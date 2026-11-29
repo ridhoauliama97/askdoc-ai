@@ -1,22 +1,22 @@
-'use client';
+"use client";
 
-import { CircleAlert, FilePlus, FileText, Info } from 'lucide-react';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button, buttonVariants } from '@/components/ui/button';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Skeleton } from '@/components/ui/skeleton';
-import { DocumentCard } from '@/components/document-card';
-import { EmptyState } from '@/components/empty-state';
-import { UploadButton } from '@/components/upload-button';
-import type { IngestError } from '@/hooks/use-ingest';
-import type { DocumentListItem } from '@/lib/types';
+import { CircleAlert, FilePlus, FileText, Info } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Skeleton } from "@/components/ui/skeleton";
+import { DocumentCard } from "@/components/document-card";
+import { EmptyState } from "@/components/empty-state";
+import { UploadButton } from "@/components/upload-button";
+import type { IngestError } from "@/hooks/use-ingest";
+import type { DocumentListItem } from "@/lib/types";
 import {
   DOCUMENT_TTL_HOURS,
   MAX_ACTIVE_DOCUMENTS,
   MAX_PDF_MB,
   MAX_PDF_PAGES,
-} from '@/lib/upload';
-import { cn } from '@/lib/utils';
+} from "@/lib/upload";
+import { cn } from "@/lib/utils";
 
 /** GitHub mark (lucide no longer ships brand icons). */
 function GitHubIcon({ className }: { className?: string }) {
@@ -68,11 +68,11 @@ export function DocumentSidebar({
 }: DocumentSidebarProps) {
   const errorFileName = ingestError
     ? (documents.find((document) => document.id === ingestError.documentId)
-        ?.fileName ?? 'dokumen')
+        ?.fileName ?? "dokumen")
     : null;
 
   return (
-    <div className={cn('flex h-full min-h-0 flex-col bg-sidebar', className)}>
+    <div className={cn("flex h-full min-h-0 flex-col bg-sidebar", className)}>
       <div className="shrink-0 border-b px-4 py-5">
         <div className="flex items-center gap-2.5">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
@@ -162,9 +162,9 @@ export function DocumentSidebar({
               role="status"
               aria-label="Memuat dokumen"
             >
-              <Skeleton className="h-[104px] w-full rounded-xl" />
-              <Skeleton className="h-[104px] w-full rounded-xl" />
-              <Skeleton className="h-[104px] w-full rounded-xl" />
+              <Skeleton className="h-26 w-full rounded-xl" />
+              <Skeleton className="h-26 w-full rounded-xl" />
+              <Skeleton className="h-26 w-full rounded-xl" />
               <span className="sr-only">Memuat dokumen…</span>
             </div>
           ) : documents.length === 0 ? (
@@ -194,7 +194,7 @@ export function DocumentSidebar({
 
       <footer className="shrink-0 border-t px-4 py-3">
         <p className="text-center text-[10px] leading-relaxed text-balance text-muted-foreground">
-          &copy; 2026 AskDoc-AI (Web Portfolio - RAG &amp; Semantic Search)
+          &copy; 2026 | AskDoc AI (RAG &amp; Semantic Search)
         </p>
         <div className="mt-2 flex justify-center">
           <a
@@ -203,9 +203,9 @@ export function DocumentSidebar({
             rel="noopener noreferrer"
             aria-label="Buka repositori GitHub AskDoc-AI"
             className={buttonVariants({
-              variant: 'ghost',
-              size: 'icon-sm',
-              className: 'text-muted-foreground',
+              variant: "ghost",
+              size: "icon-sm",
+              className: "text-muted-foreground",
             })}
           >
             <GitHubIcon className="size-4" />

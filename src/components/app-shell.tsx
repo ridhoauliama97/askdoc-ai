@@ -1,10 +1,10 @@
-'use client';
+"use client";
 
-import { useEffect, useRef, useState } from 'react';
-import { PanelLeft } from 'lucide-react';
-import { ChatPanel } from '@/components/chat-panel';
-import { DocumentSidebar } from '@/components/document-sidebar';
-import { Button } from '@/components/ui/button';
+import { useEffect, useRef, useState } from "react";
+import { PanelLeft } from "lucide-react";
+import { ChatPanel } from "@/components/chat-panel";
+import { DocumentSidebar } from "@/components/document-sidebar";
+import { Button } from "@/components/ui/button";
 import {
   Sheet,
   SheetContent,
@@ -12,9 +12,9 @@ import {
   SheetHeader,
   SheetTitle,
   SheetTrigger,
-} from '@/components/ui/sheet';
-import { useDocuments } from '@/hooks/use-documents';
-import { useIngest } from '@/hooks/use-ingest';
+} from "@/components/ui/sheet";
+import { useDocuments } from "@/hooks/use-documents";
+import { useIngest } from "@/hooks/use-ingest";
 
 export function AppShell() {
   const {
@@ -47,9 +47,9 @@ export function AppShell() {
       ? documents
       : documents.map((document) =>
           optimisticParsingIds.includes(document.id) &&
-          document.status === 'awaiting_upload' &&
+          document.status === "awaiting_upload" &&
           ingestError?.documentId !== document.id
-            ? { ...document, status: 'parsing' as const }
+            ? { ...document, status: "parsing" as const }
             : document,
         );
 
@@ -61,9 +61,8 @@ export function AppShell() {
   const expiredSelection =
     selectedId === null
       ? null
-      : (expiredDocuments.find(
-          (document) => document.id === selectedId,
-        ) ?? null);
+      : (expiredDocuments.find((document) => document.id === selectedId) ??
+        null);
   const chatDocument = selectedDocument ?? expiredSelection;
 
   useEffect(() => {
@@ -73,7 +72,7 @@ export function AppShell() {
   }, [ingestProgress, updateDocumentProgress]);
 
   useEffect(() => {
-    if (ingestProgress?.status === 'ready') {
+    if (ingestProgress?.status === "ready") {
       void refresh();
     }
   }, [ingestProgress?.status, refresh]);
@@ -118,7 +117,7 @@ export function AppShell() {
       ids.includes(documentId) ? ids : [...ids, documentId],
     );
     updateDocumentProgress(documentId, {
-      status: 'parsing',
+      status: "parsing",
       pageCount: null,
       embeddedChunks: 0,
       totalChunks: 0,
@@ -158,10 +157,7 @@ export function AppShell() {
           >
             <PanelLeft aria-hidden="true" />
           </SheetTrigger>
-          <SheetContent
-            side="left"
-            className="w-80 max-w-[85vw] gap-0 p-0"
-          >
+          <SheetContent side="left" className="w-80 max-w-[85vw] gap-0 p-0">
             <SheetHeader className="sr-only">
               <SheetTitle>Dokumen</SheetTitle>
               <SheetDescription>Daftar dokumen pada sesi ini.</SheetDescription>
@@ -185,7 +181,7 @@ export function AppShell() {
         </Sheet>
 
         <div className="min-w-0">
-          <p className="truncate text-sm font-semibold">Ask Doc AI</p>
+          <p className="truncate text-sm font-semibold">AskDoc AI</p>
           <p className="truncate text-xs text-muted-foreground">
             Tanya jawab dokumen PDF
           </p>
@@ -214,7 +210,7 @@ export function AppShell() {
         <ChatPanel
           documentId={chatDocument?.id ?? null}
           fileName={chatDocument?.fileName ?? null}
-          status={chatDocument?.status ?? 'awaiting_upload'}
+          status={chatDocument?.status ?? "awaiting_upload"}
           expiresAt={chatDocument?.expiresAt ?? null}
           onSelectOther={chooseAnotherDocument}
         />
