@@ -1,5 +1,5 @@
 -- Ask Doc AI — hardening follow-up.
--- Applied as a new migration after 202611220002; does not rewrite applied history.
+-- Applied as a new migration after 20261122032326; does not rewrite applied history.
 
 -- The identity sequence is only used by the server. Remove the Supabase default
 -- grants that anon/authenticated received on it.

@@ -1,5 +1,5 @@
 -- Ask Doc AI — RPC functions.
--- Requires 202611220001_rag_schema.sql.
+-- Requires 20261122032316_rag_schema.sql.
 
 -- ---------------------------------------------------------------------------
 -- Fixed-window rate limiter. One atomic upsert increments the counter for the

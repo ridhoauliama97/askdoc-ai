@@ -283,38 +283,28 @@ Do not hand-edit the generated file.
 The migration files are:
 
 ```text
-supabase/migrations/202611220001_rag_schema.sql
-supabase/migrations/202611220002_rag_functions.sql
-supabase/migrations/202611220003_rag_hardening.sql
+supabase/migrations/20261122032316_rag_schema.sql
+supabase/migrations/20261122032326_rag_functions.sql
+supabase/migrations/20261122034040_rag_hardening.sql
 ```
 
 They create the `rag_*` schema, indexes (including HNSW), RPC functions, private Storage bucket, grants/revokes, and the hourly `pg_cron` job.
 
 ### Applied history on `cdkdzfbmaandnrncalmx`
 
-This project was migrated through the Supabase MCP server. MCP records the server-side timestamp as the version, so the history differs from the local filename prefixes:
+This project was migrated through the Supabase MCP server. The local filenames now use the same versions recorded in `supabase_migrations.schema_migrations`, so Supabase Preview and `supabase migration list` can match local files to remote history:
 
-| Local file | Recorded version | Name |
-| --- | --- | --- |
-| `202611220001_rag_schema.sql` | `20261122032316` | `rag_schema` |
-| `202611220002_rag_functions.sql` | `20261122032326` | `rag_functions` |
-| `202611220003_rag_hardening.sql` | `20261122034040` | `rag_hardening` |
+| Version | Name |
+| --- | --- |
+| `20261122032316` | `rag_schema` |
+| `20261122032326` | `rag_functions` |
+| `20261122034040` | `rag_hardening` |
 
 These three migrations are already applied. Do not run them again on this project just to "verify" the setup; use the SQL checks above.
 
 ### Applying to a fresh project or branch
 
-Apply in order. With MCP, read each file and call `apply_migration` with a snake_case name and the file contents as `query`:
-
-```text
-apply_migration({ name: "rag_schema",    query: "<contents of 202611220001_rag_schema.sql>" })
-apply_migration({ name: "rag_functions", query: "<contents of 202611220002_rag_functions.sql>" })
-apply_migration({ name: "rag_hardening", query: "<contents of 202611220003_rag_hardening.sql>" })
-```
-
-Verify `get_project_url` immediately before each call.
-
-With the Supabase CLI (v3), link the project and push the files. Add `--yes` for a non-interactive run:
+Use the Supabase CLI so the timestamp prefixes in the filenames become the recorded versions:
 
 ```bash
 supabase login
@@ -324,9 +314,9 @@ supabase db push --yes --remote
 
 `--remote` is required for CLI v3 to target the hosted project; a bare `supabase db push` targets the local stack. If you pin CLI 2.x, use `supabase db push` instead. Do not mix v2 and v3 commands.
 
-**Do not mix histories casually.** The CLI records the local filename prefixes (`202611220001`, etc.), while MCP recorded server timestamps (`20261122032316`, etc.). If a database was migrated by MCP, use MCP to apply follow-up migrations or reconcile the history first; a CLI push may otherwise report drift or try to reapply files.
+The MCP `apply_migration` tool is convenient for ad-hoc changes, but it records the server timestamp rather than the filename prefix. If you use MCP on a project that is also checked by Supabase Preview, keep the local filenames and remote versions aligned (rename the local file to the recorded version, or create a new migration with that prefix). Never replay an applied migration just to fix the history.
 
-**Migration 003 is not replay-safe.** It renames `rg_set_updated_at` to `rag_set_updated_at`; running it a second time fails because the old name no longer exists. Apply 003 exactly once. For later changes, create a new migration instead of editing or replaying applied history.
+**Migration `20261122034040` is not replay-safe.** It renames `rg_set_updated_at` to `rag_set_updated_at`; running it a second time in the same database fails because the old name no longer exists. Apply it exactly once per database. For later changes, create a new migration instead of editing or replaying applied history.
 
 ## Vercel deployment
 
@@ -400,7 +390,7 @@ Use the production URL **https://askdoc-ai-mu.vercel.app** (or your custom domai
 | `FILE_TOO_LARGE` | File exceeds 15 MB. | Compress or split the PDF. The bucket and API both enforce 15 MB. |
 | `AI_RATE_LIMITED` / "Layanan AI sedang sibuk ..." or HTTP 429 | Gemini quota or rate limit. | Check the Gemini API quota/billing for the key, wait, and retry. Embedding calls retry transient 429s; chat streams a friendly error. |
 | PDF preview 404s for `/pdf.worker.min.mjs`, or the viewer stays blank | pdf.js worker missing from `public/`. | Run `pnpm copy:pdf-worker`, confirm `public/pdf.worker.min.mjs` exists, then rebuild/redeploy and hard-refresh the browser. `predev` and `prebuild` normally do this automatically. |
-| `pg_cron` extension missing, migration error, or cleanup job absent | Extension not enabled on the project. | Enable `pg_cron` under **Database → Extensions**, then apply only `202611220001_rag_schema.sql` (or just its `cron.schedule` block). Do not replay the whole migration history; migration 003 is one-shot. Verify with the `cron.job` query above. |
+| `pg_cron` extension missing, migration error, or cleanup job absent | Extension not enabled on the project. | Enable `pg_cron` under **Database → Extensions**, then apply only `20261122032316_rag_schema.sql` (or just its `cron.schedule` block). Do not replay the whole migration history; `20261122034040_rag_hardening.sql` is one-shot. Verify with the `cron.job` query above. |
 | Storage returns 400/403 "expired" for a PDF or upload | Signed URL expired. Download URLs last 5 minutes; upload URLs are short-lived. | Reopen the preview to request a fresh download URL, or retry the upload so the client requests a new signed upload URL. |
 | MCP migration lands on the wrong project | MCP session is connected to another project. | Stop. Run `get_project_url` and require `https://cdkdzfbmaandnrncalmx.supabase.co` before retrying. Never continue if the URL differs. |
 | `/api/cron/cleanup` returns 401 | Missing or wrong `CRON_SECRET`. | Send `Authorization: Bearer <CRON_SECRET>` and ensure the same value is set in the environment. Vercel adds this header automatically for cron invocations when `CRON_SECRET` is configured. |
