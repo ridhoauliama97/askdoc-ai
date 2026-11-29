@@ -19,7 +19,7 @@ describe('DocumentSidebar footer', () => {
 
     expect(
       screen.getByText(
-        '© 2026 AskDoc-AI (Web Portfolio - RAG & Semantic Search)',
+        '© 2026 | AskDoc AI (RAG & Semantic Search)',
       ),
     ).toBeInTheDocument();
   });
@@ -45,7 +45,7 @@ describe('DocumentSidebar footer', () => {
 
     expect(footer).not.toBeNull();
     expect(footer).toHaveTextContent(
-      '© 2026 AskDoc-AI (Web Portfolio - RAG & Semantic Search)',
+      '© 2026 | AskDoc AI (RAG & Semantic Search)',
     );
     expect(footer?.querySelector('a')).toHaveAttribute(
       'href',

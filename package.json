@@ -22,6 +22,7 @@
     "@base-ui/react": "^1.9.0",
     "@langchain/textsplitters": "1.0.2",
     "@supabase/supabase-js": "2.119.2",
+    "@vercel/analytics": "^2.0.1",
     "ai": "7.0.179",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
