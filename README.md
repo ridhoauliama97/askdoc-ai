@@ -35,7 +35,7 @@ The app is a single-tenant demo with **no login**. Each browser gets an anonymou
 | PDF file size | 15 MB |
 | PDF pages | 100 |
 | Chunks per document | 300 |
-| Retrieval depth | Top 5 chunks, cosine threshold `0.35` by default |
+| Retrieval depth | Top 5 chunks, cosine threshold configurable (`0.35` default; synthetic-fixture demo calibrated at `0.70`) |
 | Supported format | PDF with selectable text only |
 | OCR | Not supported |
 | Chat scope | One document per thread; no cross-document chat |
@@ -369,7 +369,7 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 
 ## Calibration
 
-`MATCH_THRESHOLD` defaults to `0.35`. Calibrate it against the synthetic fixture instead of guessing.
+`MATCH_THRESHOLD` defaults to `0.35` in code. The synthetic fixture was live-calibrated on 2026-11-29; the recommended value is `0.70` for that demo dataset. A fresh environment starts at `0.35` until you set the calibrated value.
 
 1. Upload `scripts/fixtures/peraturan-perusahaan.pdf` through the local UI.
 2. Wait until the document shows **Siap ditanya** (`ready`) and copy its UUID. You can query it:
@@ -396,7 +396,7 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 4. The script loads `.env.local` read-only, runs the 14 cases in `scripts/fixtures/retrieval-cases.json` (8 answerable, 6 without an answer), and prints hit@5, MRR, false-positive counts, and a one-line recommendation. It never writes environment files.
 5. Record the chosen threshold in `MATCH_THRESHOLD` (`.env.local` and Vercel), then restart or redeploy.
 
-**Current calibrated value: none.** Live calibration has not been run in this workspace because there is no `.env.local` or configured Supabase/Gemini credentials here. The default `0.35` remains in effect.
+**Current calibrated value: `0.70` for the synthetic fixture (2026-11-29).** At `0.70`: hit@5 **8/8 (1.000)**, MRR **1.000**, false positives **1/6 (0.167)**. The local `.env.local` uses `0.70`; set the same value in Vercel. The code default remains `0.35` for a fresh setup. The live run used a ready fixture document created through the real upload/ingest path, then deleted the document, session, and Storage object.
 
 ## Troubleshooting
 
@@ -441,8 +441,9 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 
 ## Verification status
 
-- Unit and route tests run with Vitest; external services are mocked. They do not include live end-to-end coverage. Lint, type checking, and the production build are part of the local check suite.
-- **Live end-to-end upload/chat/calibration was not run in this workspace.** There is no `.env.local` with Supabase and Gemini credentials here, so the app was verified with tests and a production build rather than against a live project.
+- Automated suite: **512 tests across 41 files**, plus lint, typecheck, and a production build. External services are mocked in tests.
+- **Live smoke passed on 2026-11-29** against Supabase project `cdkdzfbmaandnrncalmx` and Gemini: signed upload of the 8,998-byte synthetic fixture, 12 chunks ingested to `ready`, question "Berapa hari cuti menikah?" answered with "3 hari" and `[Halaman 4]`, and threshold calibration at `0.70` gave hit@5 8/8, MRR 1.000, 1/6 false positives. The test document, session, and Storage object were deleted afterwards.
+- **Not yet exercised live:** the PDF modal in real Chrome/Firefox, the mobile Sheet, the Vercel daily cleanup cron, and a production deployment.
 - No production deploy was performed, and this README intentionally contains no invented deployment URL.
 
 ## Useful commands
