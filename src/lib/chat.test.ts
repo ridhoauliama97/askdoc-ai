@@ -90,6 +90,8 @@ describe('isSummaryQuestion', () => {
     'Dokumen ini tentang apa?',
     'What is this document about?',
     'Garis besar dokumen ini?',
+    'Jelaskan dokumen ini.',
+    'Tolong jelaskan dokumen tersebut.',
     'Jelaskan dokumen ini secara keseluruhan.',
     'Jelaskan isi dokumen ini.',
     'Jelaskan isi PDF ini.',

@@ -94,6 +94,8 @@ const SUMMARY_PHRASES = [
   'isinya apa',
   'isi dokumen',
   'isi pdf',
+  'jelaskan dokumen ini',
+  'jelaskan dokumen tersebut',
   'tentang apa',
   'poin utama',
   'main points',
