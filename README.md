@@ -112,7 +112,7 @@ The anonymous session cookie lives for 7 days for UI continuity, but documents a
 
 ## Prerequisites
 
-- **Node.js 22** (the repo requires `>=22`; newer LTS versions also work).
+- **Node.js 26** (current LTS; the repo requires `>=22`).
 - **pnpm 12** (`package.json` pins `pnpm@12.18.0`; run `corepack enable` if pnpm is not installed).
 - A **Supabase project**. This repo targets project ref `cdkdzfbmaandnrncalmx`. If you use your own project, substitute its ref and URL in the steps below.
 - A **Google Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey).
@@ -330,7 +330,7 @@ supabase db push --yes --remote
 
 ## Vercel deployment
 
-Production project: **`askdoc-ai`** in the personal Vercel scope, framework **Next.js**, Node.js **22**, production branch **`main`**, connected to `ridhoauliama97/askdoc-ai` through the Vercel Git integration.
+Production project: **`askdoc-ai`** in the personal Vercel scope, framework **Next.js**, Node.js **26**, production branch **`main`**, connected to `ridhoauliama97/askdoc-ai` through the Vercel Git integration.
 
 - **CI:** `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests: frozen install, lint, typecheck, test, and production build.
 - **CD:** every push to `main` creates a production deployment through the Vercel Git integration; pull requests get preview deployments. No Vercel token is stored in GitHub.
