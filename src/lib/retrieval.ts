@@ -7,6 +7,9 @@ import type { RagSource } from '@/lib/types';
 
 export const MAX_EXCERPT_LENGTH = 300;
 
+/** Number of chunks sampled for a whole-document summary question. */
+export const SUMMARY_MAX_CHUNKS = 12;
+
 export type RetrievedChunk = {
   chunkId: number;
   page: number;
@@ -63,4 +66,71 @@ export async function retrieveChunks(
     content: row.content,
     similarity: row.similarity,
   }));
+}
+
+/**
+ * Picks at most `maxRows` items spread evenly over an ordered list, always
+ * keeping the first and last item.
+ */
+function sampleEvenly<T>(rows: T[], maxRows: number): T[] {
+  if (maxRows <= 0) {
+    return [];
+  }
+
+  if (rows.length <= maxRows) {
+    return rows;
+  }
+
+  if (maxRows === 1) {
+    return [rows[0]];
+  }
+
+  const step = (rows.length - 1) / (maxRows - 1);
+
+  return Array.from(
+    { length: maxRows },
+    (_, index) => rows[Math.round(index * step)],
+  );
+}
+
+/**
+ * Loads a broad, ordered sample of a document's chunks for summary/meta
+ * questions. A summary asks about the whole document, so the similarity
+ * threshold would drop every chunk; instead this reads `rag_chunks` directly,
+ * without embedding the question, and spreads the sample across the document.
+ * Sampled chunks carry `similarity: 0` because no similarity was computed.
+ */
+export async function getSummaryChunks(
+  supabase: SupabaseClient<Database>,
+  documentId: string,
+  maxChunks: number = SUMMARY_MAX_CHUNKS,
+): Promise<RetrievedChunk[]> {
+  const { data, error } = await supabase
+    .from('rag_chunks')
+    .select('id, page_number, content')
+    .eq('document_id', documentId)
+    .order('chunk_index', { ascending: true });
+
+  if (error) {
+    throw new AppError('INTERNAL_ERROR', 500, INTERNAL_ERROR_MESSAGE);
+  }
+
+  const seen = new Set<number>();
+  const chunks: RetrievedChunk[] = [];
+
+  for (const row of sampleEvenly(data ?? [], maxChunks)) {
+    if (seen.has(row.id)) {
+      continue;
+    }
+
+    seen.add(row.id);
+    chunks.push({
+      chunkId: row.id,
+      page: row.page_number,
+      content: row.content,
+      similarity: 0,
+    });
+  }
+
+  return chunks;
 }

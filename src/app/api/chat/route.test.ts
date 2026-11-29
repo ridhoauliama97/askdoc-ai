@@ -5,11 +5,11 @@ import { streamText, toUIMessageStream } from 'ai';
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/chat/route';
-import { SYSTEM_PROMPT } from '@/lib/chat';
+import { SYSTEM_PROMPT, SUMMARY_INSTRUCTION } from '@/lib/chat';
 import type { Database } from '@/lib/database.types';
 import { AppError } from '@/lib/errors';
 import { enforceGlobalQuota, enforceRateLimit } from '@/lib/rate-limit';
-import { retrieveChunks } from '@/lib/retrieval';
+import { getSummaryChunks, retrieveChunks } from '@/lib/retrieval';
 import { readSessionId } from '@/lib/session';
 import { getServiceClient } from '@/lib/supabase/server';
 import type { DocumentRow, RagSource } from '@/lib/types';
@@ -70,6 +70,7 @@ vi.mock('@/lib/retrieval', async (importOriginal) => {
   return {
     ...actual,
     retrieveChunks: vi.fn(),
+    getSummaryChunks: vi.fn(),
   };
 });
 
@@ -286,6 +287,7 @@ beforeEach(() => {
   vi.mocked(enforceRateLimit).mockReset().mockResolvedValue(undefined);
   vi.mocked(enforceGlobalQuota).mockReset().mockResolvedValue(undefined);
   vi.mocked(retrieveChunks).mockReset().mockResolvedValue(CHUNKS);
+  vi.mocked(getSummaryChunks).mockReset().mockResolvedValue(CHUNKS);
   vi.mocked(streamText).mockReset().mockReturnValue({
     stream: new ReadableStream(),
   } as never);
@@ -463,6 +465,142 @@ describe('POST /api/chat', () => {
       role: 'assistant',
       content: NOT_FOUND_ANSWER,
       sources: [],
+    });
+  });
+
+  describe('summary questions', () => {
+    const SUMMARY_QUESTION = 'Apa sebenernya inti dari isi PDF tsb?';
+
+    function summaryChunks(): ReturnType<typeof pageChunks> {
+      return pageChunks(Array.from({ length: 12 }, (_, index) => index + 1)).map(
+        (chunk) => ({ ...chunk, similarity: 0 }),
+      );
+    }
+
+    function summaryRequest() {
+      return chatRequest({
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            parts: [{ type: 'text', text: SUMMARY_QUESTION }],
+          },
+        ],
+      });
+    }
+
+    it('samples every page with the summary instruction instead of threshold retrieval', async () => {
+      const chunks = summaryChunks();
+      vi.mocked(getSummaryChunks).mockResolvedValue(chunks);
+      const supabase = createSupabaseMock([
+        { data: documentRow(), error: null },
+        { data: null, error: null },
+      ]);
+      vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+      vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+      const response = await POST(summaryRequest());
+      const sse = await readSseChunks(response);
+
+      expect(getSummaryChunks).toHaveBeenCalledWith(
+        supabase.client,
+        DOCUMENT_ID,
+        12,
+      );
+      expect(retrieveChunks).not.toHaveBeenCalled();
+      expect(streamText).toHaveBeenCalledTimes(1);
+
+      const [args] = vi.mocked(streamText).mock.calls[0];
+      expect(args.instructions).toContain(SYSTEM_PROMPT);
+      expect(args.instructions).toContain(SUMMARY_INSTRUCTION);
+      expect(args.instructions).toContain(
+        '<page n="1">Konten halaman 1.</page>',
+      );
+      expect(args.instructions).toContain(
+        '<page n="12">Konten halaman 12.</page>',
+      );
+      expect(args.messages).toEqual([
+        { role: 'user', content: SUMMARY_QUESTION },
+      ]);
+
+      const sourcesPart = sse.find((chunk) => chunk.type === 'data-sources');
+      const data = sourcesPart?.data as RagSource[];
+      expect(data.map((source) => source.page)).toEqual(
+        Array.from({ length: 12 }, (_, index) => index + 1),
+      );
+      expect(data.every((source) => source.similarity === 0)).toBe(true);
+
+      const text = sse
+        .filter((chunk) => chunk.type === 'text-delta')
+        .map((chunk) => chunk.delta as string)
+        .join('');
+      expect(text).toBe(ANSWER_TEXT);
+      expect(text).not.toBe(NOT_FOUND_ANSWER);
+
+      const rows = insertedRows(supabase);
+      expect(rows[1]).toMatchObject({
+        role: 'assistant',
+        content: ANSWER_TEXT,
+      });
+      expect(rows[1].sources).toHaveLength(12);
+    });
+
+    it('streams the canned answer when a summary document has no chunks', async () => {
+      vi.mocked(getSummaryChunks).mockResolvedValue([]);
+      const supabase = createSupabaseMock([
+        { data: documentRow(), error: null },
+        { data: null, error: null },
+      ]);
+      vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+      vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+      const response = await POST(summaryRequest());
+      const chunks = await readSseChunks(response);
+
+      expect(getSummaryChunks).toHaveBeenCalledWith(
+        supabase.client,
+        DOCUMENT_ID,
+        12,
+      );
+      expect(retrieveChunks).not.toHaveBeenCalled();
+      expect(streamText).not.toHaveBeenCalled();
+      expect(toUIMessageStream).not.toHaveBeenCalled();
+
+      const text = chunks
+        .filter((chunk) => chunk.type === 'text-delta')
+        .map((chunk) => chunk.delta as string)
+        .join('');
+      expect(text).toBe(NOT_FOUND_ANSWER);
+
+      const rows = insertedRows(supabase);
+      expect(rows[1]).toMatchObject({
+        role: 'assistant',
+        content: NOT_FOUND_ANSWER,
+        sources: [],
+      });
+    });
+
+    it('keeps the factual threshold path for non-summary questions', async () => {
+      const supabase = createSupabaseMock([
+        { data: documentRow(), error: null },
+        { data: null, error: null },
+      ]);
+      vi.mocked(getServiceClient).mockReturnValue(supabase.client);
+      vi.mocked(readSessionId).mockReturnValue(SESSION_ID);
+
+      await POST(chatRequest()).then((response) => response.text());
+
+      expect(retrieveChunks).toHaveBeenCalledWith(supabase.client, {
+        documentId: DOCUMENT_ID,
+        query: QUESTION,
+        matchCount: 5,
+        threshold: 0.35,
+      });
+      expect(getSummaryChunks).not.toHaveBeenCalled();
+
+      const [args] = vi.mocked(streamText).mock.calls[0];
+      expect(args.instructions).toContain(SYSTEM_PROMPT);
+      expect(args.instructions).not.toContain(SUMMARY_INSTRUCTION);
     });
   });
 

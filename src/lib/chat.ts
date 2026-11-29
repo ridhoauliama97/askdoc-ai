@@ -52,6 +52,59 @@ export function buildDocumentContext(
   return lines.join('\n');
 }
 
+/**
+ * Extra instruction for summary/meta questions. Those questions ask about the
+ * whole document and are answered from broad chunk sampling instead of
+ * similarity retrieval, so the model must group the sampled pages and cite
+ * each main point.
+ */
+export const SUMMARY_INSTRUCTION =
+  'Pengguna meminta ringkasan seluruh dokumen. Rangkum poin-poin utama dari konteks, kelompokkan per bagian jika memungkinkan, dan sertakan [Halaman N] pada setiap poin. Jangan menambahkan fakta di luar konteks. Jika konteks tidak mencukupi, sebutkan bagian yang tidak tersedia.';
+
+/**
+ * Phrases and word stems that mark a summary/meta question. Matching is done
+ * on a lowercased, punctuation-free copy so "ringkasan," and "ringkasan"
+ * behave the same.
+ */
+const SUMMARY_PHRASES = [
+  'gambaran umum',
+  'apa isi',
+  'isi dokumen',
+  'tentang apa',
+  'jelaskan dokumen',
+  'poin utama',
+  'main points',
+] as const;
+
+const SUMMARY_PATTERNS = [
+  /\binti(?:nya|sari)?\b/,
+  /\b(?:me|di)?ringkas\w*/,
+  /\b(?:me|di)?rangkum\w*/,
+  /\bsummar\w*/,
+  /\boverview\b/,
+] as const;
+
+/**
+ * Returns true when the question asks for a summary or an overview of the
+ * whole document rather than a fact that similarity retrieval can find.
+ */
+export function isSummaryQuestion(question: string): boolean {
+  const normalized = ` ${question
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()} `;
+
+  if (normalized.trim().length === 0) {
+    return false;
+  }
+
+  if (SUMMARY_PHRASES.some((phrase) => normalized.includes(` ${phrase} `))) {
+    return true;
+  }
+
+  return SUMMARY_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 function textOf(parts: RagUIMessage['parts']): string {
   return parts
     .filter((part): part is TextUIPart => part.type === 'text')

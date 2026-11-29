@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
+  SUMMARY_INSTRUCTION,
   SYSTEM_PROMPT,
   buildDocumentContext,
   getLastUserText,
+  isSummaryQuestion,
   toModelMessages,
 } from '@/lib/chat';
 import type { RetrievedChunk } from '@/lib/retrieval';
@@ -48,6 +50,59 @@ describe('SYSTEM_PROMPT', () => {
     expect(SYSTEM_PROMPT).toContain(
       'Satu marker per halaman; jangan gunakan rentang.',
     );
+  });
+});
+
+describe('SUMMARY_INSTRUCTION', () => {
+  it('asks for grouped main points with one citation per point', () => {
+    expect(SUMMARY_INSTRUCTION).toContain(
+      'Rangkum poin-poin utama dari konteks',
+    );
+    expect(SUMMARY_INSTRUCTION).toContain('[Halaman N]');
+    expect(SUMMARY_INSTRUCTION).toContain(
+      'Jangan menambahkan fakta di luar konteks.',
+    );
+    expect(SUMMARY_INSTRUCTION).toContain(
+      'sebutkan bagian yang tidak tersedia',
+    );
+  });
+});
+
+describe('isSummaryQuestion', () => {
+  it.each([
+    'Apa sebenernya inti dari isi PDF tsb?',
+    'Apa intinya?',
+    'Tolong ringkas dokumen ini.',
+    'Berikan ringkasan singkat.',
+    'Bisa meringkas isi PDF ini?',
+    'Rangkum dokumen tersebut.',
+    'Buat rangkuman dari PDF ini.',
+    'Could you summarize the document?',
+    'Give me a summary.',
+    'Show an overview of this PDF.',
+    'Apa gambaran umum dokumen ini?',
+    'Apa isi PDF tersebut?',
+    'Isi dokumen ini apa saja?',
+    'Dokumen ini tentang apa?',
+    'Jelaskan dokumen ini secara keseluruhan.',
+    'Apa poin utama dokumen ini?',
+    'List the main points.',
+  ])('detects summary intent in %j', (question) => {
+    expect(isSummaryQuestion(question)).toBe(true);
+  });
+
+  it.each([
+    'Berapa hari cuti menikah?',
+    'Siapa yang menandatangani peraturan ini?',
+    'Jelaskan pasal 4 tentang cuti.',
+    'Berapa lama cuti melahirkan?',
+    'Bagaimana cara mengajukan cuti tahunan?',
+    'Apakah dokumen ini berlaku untuk karyawan kontrak?',
+    'What is the notice period for resignation?',
+    '',
+    '   ',
+  ])('keeps factual questions on the retrieval path: %j', (question) => {
+    expect(isSummaryQuestion(question)).toBe(false);
   });
 });
 

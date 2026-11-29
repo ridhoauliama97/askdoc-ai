@@ -12,9 +12,11 @@ import {
   CHAT_LIMIT,
   CHAT_WINDOW_SECONDS,
   NOT_FOUND_ANSWER,
+  SUMMARY_INSTRUCTION,
   SYSTEM_PROMPT,
   buildDocumentContext,
   getLastUserText,
+  isSummaryQuestion,
   toModelMessages,
 } from '@/lib/chat';
 import { getDocumentForSession } from '@/lib/documents';
@@ -31,7 +33,12 @@ import {
   getClientIp,
   hashIp,
 } from '@/lib/rate-limit';
-import { retrieveChunks, toRagSources } from '@/lib/retrieval';
+import {
+  SUMMARY_MAX_CHUNKS,
+  getSummaryChunks,
+  retrieveChunks,
+  toRagSources,
+} from '@/lib/retrieval';
 import { chatRequestSchema } from '@/lib/schemas';
 import { assertSameOrigin } from '@/lib/security';
 import { readSessionId } from '@/lib/session';
@@ -109,19 +116,28 @@ export async function POST(request: NextRequest) {
     );
     await enforceGlobalQuota(supabase, 'chat', env.GLOBAL_DAILY_CHATS);
 
-    const chunks = await retrieveChunks(supabase, {
-      documentId,
-      query: getLastUserText(input.messages),
-      matchCount: env.MATCH_COUNT,
-      threshold: env.MATCH_THRESHOLD,
-    });
+    const question = getLastUserText(input.messages);
+    const summary = isSummaryQuestion(question);
+    // A summary asks about the whole document, so its best similarity often
+    // sits just below the calibrated threshold. Sample the document's chunks
+    // directly for those questions and keep the threshold path for facts.
+    const chunks = summary
+      ? await getSummaryChunks(supabase, documentId, SUMMARY_MAX_CHUNKS)
+      : await retrieveChunks(supabase, {
+          documentId,
+          query: question,
+          matchCount: env.MATCH_COUNT,
+          threshold: env.MATCH_THRESHOLD,
+        });
 
     const sources = toRagSources(chunks);
     // Citation markers may only name pages from the retrieval result
     // (design §6.3, §9); everything else is dropped before streaming and
     // before persistence.
     const allowedPages = new Set(chunks.map((chunk) => chunk.page));
-    const userText = getLastUserText(input.messages);
+    const instructions = summary
+      ? SYSTEM_PROMPT + '\n\n' + SUMMARY_INSTRUCTION
+      : SYSTEM_PROMPT;
     const model = createGoogle({ apiKey: env.GEMINI_API_KEY })(
       env.GEMINI_CHAT_MODEL,
     );
@@ -135,8 +151,9 @@ export async function POST(request: NextRequest) {
       onError: () => AI_RATE_LIMITED_MESSAGE,
       async execute({ writer }) {
         if (chunks.length === 0) {
-          // No chunk above the threshold: stream the canned answer without
-          // calling the model (design §6.2).
+          // No usable chunk (empty document, or nothing above the threshold
+          // for a factual question): stream the canned answer without calling
+          // the model (design §6.2).
           writer.write({ type: 'start' });
           writer.write({ type: 'text-start', id: CANNED_TEXT_PART_ID });
           writer.write({
@@ -151,7 +168,7 @@ export async function POST(request: NextRequest) {
         const result = streamText({
           model,
           instructions:
-            SYSTEM_PROMPT + '\n\n' + buildDocumentContext(document.file_name, chunks),
+            instructions + '\n\n' + buildDocumentContext(document.file_name, chunks),
           messages: toModelMessages(input.messages, env.CHAT_HISTORY_MESSAGES),
           temperature: TEMPERATURE,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
@@ -198,7 +215,7 @@ export async function POST(request: NextRequest) {
             document_id: documentId,
             session_id: sessionId,
             role: 'user',
-            content: userText,
+            content: question,
             sources: [],
           },
           {
