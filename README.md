@@ -10,7 +10,7 @@ The app is a single-tenant demo with **no login**. Each browser gets an anonymou
 
 - **Upload:** the browser requests a signed upload URL from the Next.js API, then uploads the PDF directly to a private Supabase Storage bucket. File bytes do not pass through Vercel's request-body limit.
 - **Ingestion:** extraction, chunking, and embedding run in resumable phases. Chunks are written first with `embedding = NULL`; later ingest calls embed the remaining batches, so closing the tab does not lose progress.
-- **Answering:** the question is embedded, the top matching chunks are retrieved with pgvector, and Gemini streams an answer constrained to those chunks. Citation markers are validated against the retrieved page metadata before they are streamed or saved.
+- **Answering:** the question is embedded, the top matching chunks are retrieved with pgvector, and Gemini streams an answer constrained to those chunks. Citation markers are validated against the retrieved page metadata before they are streamed or saved. Broad summary questions ("apa inti dokumen ini?") use a document-wide sampled context and a summary instruction instead of the cosine threshold.
 - **Retention:** document access is gated by `expires_at` (24 hours). A daily Vercel Cron removes expired rows and files from Storage, and an hourly `pg_cron` job removes uploads that never completed.
 - **Stack:** Next.js 16 App Router, TypeScript, Tailwind CSS + shadcn/ui, Vercel AI SDK with Google Gemini, Supabase Postgres + pgvector + Storage, `unpdf` for extraction, and `react-pdf` for the viewer.
 
@@ -442,7 +442,7 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 ## Verification status
 
 - Automated suite: **512 tests across 41 files**, plus lint, typecheck, and a production build. External services are mocked in tests.
-- **Live smoke passed on 2026-11-29** against Supabase project `cdkdzfbmaandnrncalmx` and Gemini: signed upload of the 8,998-byte synthetic fixture, 12 chunks ingested to `ready`, question "Berapa hari cuti menikah?" answered with "3 hari" and `[Halaman 4]`, and threshold calibration at `0.70` gave hit@5 8/8, MRR 1.000, 1/6 false positives. The test document, session, and Storage object were deleted afterwards.
+- **Live smoke passed on 2026-11-29** against Supabase project `cdkdzfbmaandnrncalmx` and Gemini: signed upload of the 8,998-byte synthetic fixture, 12 chunks ingested to `ready`, question "Berapa hari cuti menikah?" answered with "3 hari" and `[Halaman 4]`, a broad summary question answered with a cited document-wide summary (pages 1–12), and threshold calibration at `0.70` gave hit@5 8/8, MRR 1.000, 1/6 false positives. The test document, session, and Storage object were deleted afterwards.
 - **Not yet exercised live:** the PDF modal in real Chrome/Firefox, the mobile Sheet, the Vercel daily cleanup cron, and a production deployment.
 - No production deploy was performed, and this README intentionally contains no invented deployment URL.
 
