@@ -4,7 +4,7 @@ Ask Doc AI is a portfolio demo for question answering over PDF documents. A visi
 
 The app is a single-tenant demo with **no login**. Each browser gets an anonymous session via an `httpOnly` cookie, and every document, chunk, message, and stored file expires after **24 hours**.
 
-> **Deployment status:** this repository is deploy-ready, but no production deployment was performed from this workspace. There is no deployed URL to try. See [Verification status](#verification-status).
+> **Deployment status:** production is live at **https://askdoc-ai-mu.vercel.app**. The requested `https://askdoc-ai.vercel.app` is already owned by another Vercel account, so Vercel assigned the `-mu` suffix. Pushes to `main` deploy through the Vercel Git integration, and GitHub Actions runs the CI checks. See [Verification status](#verification-status).
 
 ## Overview
 
@@ -330,30 +330,19 @@ supabase db push --yes --remote
 
 ## Vercel deployment
 
-1. Push the repository to GitHub and import it into Vercel as a **Next.js** project.
-2. Select **Node.js 22**.
-3. Set the install command to `pnpm install --frozen-lockfile` and the build command to `pnpm build`. `prebuild` copies the pdf.js worker into `public/`.
-4. Add the environment variables from [Environment variables](#environment-variables) to Production (and Preview if you use preview deployments):
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` (secret, server only)
-   - `GEMINI_API_KEY` (secret, server only)
-   - `RATE_LIMIT_SALT` (secret)
-   - `CRON_SECRET` (secret)
-5. Keep `vercel.json` in the repository root. It registers the daily cleanup cron:
+Production project: **`askdoc-ai`** in the personal Vercel scope, framework **Next.js**, Node.js **22**, production branch **`main`**, connected to `ridhoauliama97/askdoc-ai` through the Vercel Git integration.
 
-   ```json
-   {
-     "crons": [{ "path": "/api/cron/cleanup", "schedule": "0 3 * * *" }]
-   }
-   ```
-
-6. Deploy. The cleanup cron is scheduled for 03:00 UTC. Hobby cron invocations may start within the scheduled hour (up to ~59 minutes later), so do not depend on exact-minute timing. Vercel sends `Authorization: Bearer <CRON_SECRET>` and the cleanup route returns 401 without the header. The Hobby plan allows cron jobs only once per day, which matches this schedule.
-7. The ingest route exports `maxDuration = 60`. This is within Vercel's limit for the Node.js runtime (Hobby supports up to 300 seconds).
+- **CI:** `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests: frozen install, lint, typecheck, test, and production build.
+- **CD:** every push to `main` creates a production deployment through the Vercel Git integration; pull requests get preview deployments. No Vercel token is stored in GitHub.
+- **Analytics:** Web Analytics is enabled on the project and `@vercel/analytics` renders `<Analytics />` in the root layout. The script is served at `/_vercel/insights/script.js`.
+- **Domain:** `https://askdoc-ai.vercel.app` already belongs to a different Vercel account and cannot be assigned. The production URL is **https://askdoc-ai-mu.vercel.app**; add a custom domain under Project → Settings → Domains if you own one.
+- **Environment:** the variables from [Environment variables](#environment-variables) are set for Production, Preview, and Development. `MATCH_THRESHOLD=0.70` is the calibrated demo value.
+- **Cron:** `vercel.json` registers the daily cleanup job at 03:00 UTC. Hobby invocations may start within the scheduled hour. `CRON_SECRET` is set, and the cleanup route returns 401 without `Authorization: Bearer <CRON_SECRET>`.
+- **Runtime:** the ingest route exports `maxDuration = 60`, within the Node.js runtime limits.
 
 ### Smoke test after deploying
 
-Use the deployment URL from Vercel; no URL is committed in this repository.
+Use the production URL **https://askdoc-ai-mu.vercel.app** (or your custom domain).
 
 1. Open the deployment and upload `scripts/fixtures/peraturan-perusahaan.pdf`.
 2. Wait until the document status shows **Siap ditanya** (`ready`).
@@ -434,7 +423,7 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 - **No OCR.** Image-only/scanned PDFs are rejected with `PDF_NO_TEXT`.
 - **No multi-user accounts.** There is no Supabase Auth, login, sharing, or recovery. Clearing cookies loses the session.
 - **No cross-document chat.** Each thread is scoped to one document.
-- **No production deployment from this workspace.** No deployed URL or live credentials are committed.
+- **No credentials in the repository.** Production secrets live in Vercel environment variables; `.env.local` and `.vercel` are ignored.
 
 ## Public test fixture
 
@@ -444,12 +433,14 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 
 ## Verification status
 
-- Automated suite: **606 tests across 41 files**, plus lint, typecheck, and a production build. External services are mocked in tests.
+- Automated suite: **609 tests across 42 files**, plus lint, typecheck, and a production build. External services are mocked in tests.
+- **Production deploy passed on 2026-11-29** at **https://askdoc-ai-mu.vercel.app**: GitHub Actions CI succeeded, Vercel built and deployed from `main`, and the production smoke test uploaded the synthetic fixture, ingested 12 chunks to `ready`, and answered "Berapa hari cuti menikah?" with "3 hari" and `[Halaman 4]`. The test document and session were deleted afterwards.
+- **Web Analytics is enabled** on the project and the `/_vercel/insights/script.js` endpoint returns 200.
 - **Live smoke passed on 2026-11-29** against Supabase project `cdkdzfbmaandnrncalmx` and Gemini: signed upload of the 8,998-byte synthetic fixture, 12 chunks ingested to `ready`, question "Berapa hari cuti menikah?" answered with "3 hari" and `[Halaman 4]`, a broad summary question answered with a cited document-wide summary (pages 1–12), and threshold calibration at `0.70` gave hit@5 8/8, MRR 1.000, 1/6 false positives.
 - **Follow-up smoke passed on 2026-11-29** with a synthetic one-page CV (fictional person, no real data): "Apa isi dari pdf ini?" produced a Markdown summary, then "Pengalaman kerja hanya 3 saja?" answered with the three experiences and `[Halaman 1]` instead of the canned not-found reply. The test document and session were deleted afterwards.
 - **Real-browser check passed on 2026-11-29 in Chrome:** Markdown bold and lists rendered, exactly one inline page chip appeared, the redundant "Sumber:" row was hidden, clicking the chip opened the PDF modal and rendered page 1 through the pdf.js worker, and deleting the document removed it from the sidebar.
-- **Not yet exercised live:** the mobile Sheet, the Vercel daily cleanup cron, and a production deployment.
-- No production deploy was performed, and this README intentionally contains no invented deployment URL.
+- **Not yet exercised live:** the mobile Sheet, a scheduled Vercel cleanup run, and a custom domain.
+- The requested `askdoc-ai.vercel.app` domain is unavailable because another Vercel account owns it; this is not an invented URL.
 
 ## Useful commands
 
