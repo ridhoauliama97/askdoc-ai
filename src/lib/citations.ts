@@ -29,9 +29,9 @@ function isWsChar(ch: string): boolean {
 
 /**
  * Ordered page numbers named by a marker's captured group; ranges are
- * expanded. Returns `null` when a range is invalid (descending or wider than
- * `MAX_CITATION_RANGE`) so the caller can drop the whole marker without
- * allocating the expansion.
+ * expanded. Returns `null` when a range is invalid (descending, wider than
+ * `MAX_CITATION_RANGE`, or bounded by unsafe integers) so the caller can drop
+ * the whole marker without allocating the expansion.
  */
 function pagesInGroup(group: string): number[] | null {
   const pages: number[] = [];
@@ -66,9 +66,17 @@ function pagesInGroup(group: string): number[] | null {
       i++;
       skipWs();
       const next = readNum();
+
+      // Huge numeric literals can be finite but unsafe. Reject them before
+      // computing the span or looping: `cur + 1 === cur` at 2^53 would make
+      // the loop run forever until the array length overflows.
+      if (!Number.isSafeInteger(cur) || !Number.isSafeInteger(next)) {
+        return null;
+      }
+
       const span = next - cur;
 
-      // `!(...)` also rejects NaN from huge numeric literals.
+      // `!(...)` also rejects NaN from otherwise malformed numeric literals.
       if (!(span >= 0 && span <= MAX_CITATION_RANGE)) {
         return null;
       }
@@ -106,8 +114,8 @@ export function extractCitationPages(text: string): number[] {
   for (const m of text.matchAll(MARKER_RE)) {
     const pages = pagesInGroup(m[1]);
 
-    // A marker with an invalid range is dropped as a whole; no pages are
-    // extracted from it.
+    // A marker with an invalid range (including unsafe integer endpoints) is
+    // dropped as a whole; no pages are extracted from it.
     if (pages === null) {
       continue;
     }

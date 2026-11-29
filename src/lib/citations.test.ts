@@ -82,6 +82,18 @@ describe('sanitizeCitations', () => {
     expect(Date.now() - startedAt).toBeLessThan(1_000);
   });
 
+  it('drops a range with unsafe integer endpoints without hanging', () => {
+    const startedAt = Date.now();
+
+    expect(
+      sanitizeCitations(
+        '[Halaman 9007199254740992-9007199254740994]',
+        new Set([4]),
+      ),
+    ).toBe('');
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
   it('rejects a range wider than MAX_CITATION_RANGE or descending', () => {
     expect(MAX_CITATION_RANGE).toBe(100);
     expect(sanitizeCitations('[Halaman 1-102]', new Set([1, 102]))).toBe('');
@@ -271,6 +283,15 @@ describe('extractCitationPages', () => {
     const startedAt = Date.now();
 
     expect(extractCitationPages('[Halaman 1-1000000000]')).toEqual([]);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it('skips a range with unsafe integer endpoints without hanging', () => {
+    const startedAt = Date.now();
+
+    expect(
+      extractCitationPages('[Halaman 9007199254740992-9007199254740994]'),
+    ).toEqual([]);
     expect(Date.now() - startedAt).toBeLessThan(1_000);
   });
 
