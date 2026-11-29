@@ -10,7 +10,7 @@ The app is a single-tenant demo with **no login**. Each browser gets an anonymou
 
 - **Upload:** the browser requests a signed upload URL from the Next.js API, then uploads the PDF directly to a private Supabase Storage bucket. File bytes do not pass through Vercel's request-body limit.
 - **Ingestion:** extraction, chunking, and embedding run in resumable phases. Chunks are written first with `embedding = NULL`; later ingest calls embed the remaining batches, so closing the tab does not lose progress.
-- **Answering:** the question is embedded, the top matching chunks are retrieved with pgvector, and Gemini streams an answer constrained to those chunks. Citation markers are validated against the retrieved page metadata before they are streamed or saved. Broad summary questions ("apa inti dokumen ini?") use a document-wide sampled context and a summary instruction instead of the cosine threshold.
+- **Answering:** the question is embedded, the top matching chunks are retrieved with pgvector, and Gemini streams an answer constrained to those chunks. Citation markers are validated against the retrieved page metadata before they are streamed or saved. Broad summary questions ("apa inti dokumen ini?") use a document-wide sampled context and a summary instruction instead of the cosine threshold. Documents with at most 8 chunks (for example a one-page CV) skip retrieval and use the whole document as context. Follow-up questions on larger documents embed the last two user questions together, so a short follow-up keeps its conversational context. Assistant answers render as safe GitHub-flavored Markdown with clickable inline page chips.
 - **Retention:** document access is gated by `expires_at` (24 hours). A daily Vercel Cron removes expired rows and files from Storage, and an hourly `pg_cron` job removes uploads that never completed.
 - **Stack:** Next.js 16 App Router, TypeScript, Tailwind CSS + shadcn/ui, Vercel AI SDK with Google Gemini, Supabase Postgres + pgvector + Storage, `unpdf` for extraction, and `react-pdf` for the viewer.
 
@@ -20,7 +20,10 @@ The app is a single-tenant demo with **no login**. Each browser gets an anonymou
 - Two-phase, resumable ingestion with visible status (`parsing`, `embedding`, `ready`, `failed`).
 - Retrieval-augmented chat with streaming responses and a friendly "not found in document" answer when retrieval is empty.
 - Page citations in the form `[Halaman N]`; only pages returned by retrieval are allowed, and invalid markers are removed before streaming and persistence.
-- Click a source chip to open the PDF preview at that page.
+- Answers render Markdown (bold, lists, headings, tables) safely; raw HTML and remote images are never rendered.
+- Click a source chip to open the PDF preview at that page. The separate "Sumber:" row is hidden when every source page is already cited inline.
+- Follow-up questions reuse recent user turns for retrieval, and small documents are answered from their full context.
+- One chat thread per document, persisted for the lifetime of the document.
 - One chat thread per document, persisted for the lifetime of the document.
 - Remaining-time indicators, expiry states, and document deletion in the UI.
 - Per-IP rate limits and global daily quotas backed by Postgres (no in-memory counters).
@@ -441,9 +444,11 @@ Use the deployment URL from Vercel; no URL is committed in this repository.
 
 ## Verification status
 
-- Automated suite: **512 tests across 41 files**, plus lint, typecheck, and a production build. External services are mocked in tests.
-- **Live smoke passed on 2026-11-29** against Supabase project `cdkdzfbmaandnrncalmx` and Gemini: signed upload of the 8,998-byte synthetic fixture, 12 chunks ingested to `ready`, question "Berapa hari cuti menikah?" answered with "3 hari" and `[Halaman 4]`, a broad summary question answered with a cited document-wide summary (pages 1–12), and threshold calibration at `0.70` gave hit@5 8/8, MRR 1.000, 1/6 false positives. The test document, session, and Storage object were deleted afterwards.
-- **Not yet exercised live:** the PDF modal in real Chrome/Firefox, the mobile Sheet, the Vercel daily cleanup cron, and a production deployment.
+- Automated suite: **606 tests across 41 files**, plus lint, typecheck, and a production build. External services are mocked in tests.
+- **Live smoke passed on 2026-11-29** against Supabase project `cdkdzfbmaandnrncalmx` and Gemini: signed upload of the 8,998-byte synthetic fixture, 12 chunks ingested to `ready`, question "Berapa hari cuti menikah?" answered with "3 hari" and `[Halaman 4]`, a broad summary question answered with a cited document-wide summary (pages 1–12), and threshold calibration at `0.70` gave hit@5 8/8, MRR 1.000, 1/6 false positives.
+- **Follow-up smoke passed on 2026-11-29** with a synthetic one-page CV (fictional person, no real data): "Apa isi dari pdf ini?" produced a Markdown summary, then "Pengalaman kerja hanya 3 saja?" answered with the three experiences and `[Halaman 1]` instead of the canned not-found reply. The test document and session were deleted afterwards.
+- **Real-browser check passed on 2026-11-29 in Chrome:** Markdown bold and lists rendered, exactly one inline page chip appeared, the redundant "Sumber:" row was hidden, clicking the chip opened the PDF modal and rendered page 1 through the pdf.js worker, and deleting the document removed it from the sidebar.
+- **Not yet exercised live:** the mobile Sheet, the Vercel daily cleanup cron, and a production deployment.
 - No production deploy was performed, and this README intentionally contains no invented deployment URL.
 
 ## Useful commands
