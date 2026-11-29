@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -13,14 +13,29 @@ import { cn } from '@/lib/utils';
 const CITATION_MARKER_RE = /\[Halaman\s+(\d+)\]/gi;
 const CITATION_URL_RE = /^citation:(\d+)$/;
 const REMARK_PLUGINS = [remarkGfm];
+const NO_PAGES: ReadonlySet<number> = new Set();
 
 const noop = () => {};
 
 const citationChipClassName =
   'mx-0.5 inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
+type CitationContextValue = {
+  knownPages: ReadonlySet<number>;
+  onOpenPage: ((page: number) => void) | undefined;
+};
+
+/**
+ * Read by the module-level Markdown components so their identities never
+ * change while an answer streams (which would remount the rendered subtree).
+ */
+const CitationContext = createContext<CitationContextValue>({
+  knownPages: NO_PAGES,
+  onOpenPage: undefined,
+});
+
 /** All retrieval sources from `data-sources` parts; missing part = no sources. */
-export function collectSources(parts: RagUIMessage['parts']): RagSource[] {
+function collectSources(parts: RagUIMessage['parts']): RagSource[] {
   const sources: RagSource[] = [];
 
   for (const part of parts) {
@@ -61,7 +76,7 @@ export function collectSources(parts: RagUIMessage['parts']): RagSource[] {
  * the server already removes them (this is the last defense, §6.3), and an
  * unreplaced marker is inert Markdown text.
  */
-export function linkifyCitations(
+function linkifyCitations(
   text: string,
   knownPages: ReadonlySet<number>,
 ): string {
@@ -74,8 +89,8 @@ export function linkifyCitations(
   });
 }
 
-/** `citation:N` URL to a valid page number, otherwise `null`. */
-export function citationPageFromUrl(url: string | undefined): number | null {
+/** `citation:N` URL to a positive safe page number, otherwise `null`. */
+function citationPageFromUrl(url: string | undefined): number | null {
   if (!url) {
     return null;
   }
@@ -83,25 +98,29 @@ export function citationPageFromUrl(url: string | undefined): number | null {
   const match = CITATION_URL_RE.exec(url);
   const page = match ? Number(match[1]) : NaN;
 
-  return isValidPageNumber(page) ? page : null;
+  return isValidPageNumber(page) && Number.isSafeInteger(page) ? page : null;
 }
 
-/** Keep app-internal `citation:` URLs; sanitize everything else. */
-export function transformMarkdownUrl(url: string): string {
-  return CITATION_URL_RE.test(url) ? url : defaultUrlTransform(url);
+/**
+ * Keep app-internal `citation:` URLs only when they point at a positive safe
+ * integer page; block malformed citation URLs and sanitize everything else.
+ */
+function transformMarkdownUrl(url: string): string {
+  if (CITATION_URL_RE.test(url)) {
+    return citationPageFromUrl(url) === null ? '' : url;
+  }
+
+  return defaultUrlTransform(url);
 }
 
 function MarkdownLink({
   href,
   children,
-  knownPages,
-  onOpenPage,
 }: {
-  href: string | undefined;
-  children: ReactNode;
-  knownPages: ReadonlySet<number>;
-  onOpenPage: ((page: number) => void) | undefined;
+  href?: string;
+  children?: ReactNode;
 }) {
+  const { knownPages, onOpenPage } = useContext(CitationContext);
   const page = citationPageFromUrl(href);
 
   if (page !== null) {
@@ -120,9 +139,13 @@ function MarkdownLink({
     );
   }
 
+  if (!href) {
+    return <span>{children}</span>;
+  }
+
   return (
     <a
-      href={href || undefined}
+      href={href}
       target="_blank"
       rel="noopener noreferrer"
       className="font-medium text-primary underline underline-offset-2 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -132,90 +155,143 @@ function MarkdownLink({
   );
 }
 
-function createMarkdownComponents(
-  knownPages: ReadonlySet<number>,
-  onOpenPage: ((page: number) => void) | undefined,
-): Components {
-  return {
-    p: ({ children }) => (
-      <p className="mb-2 break-words whitespace-pre-wrap last:mb-0">
-        {children}
-      </p>
-    ),
-    ul: ({ children }) => (
-      <ul className="mb-2 list-disc space-y-1 pl-5 last:mb-0">{children}</ul>
-    ),
-    ol: ({ children }) => (
-      <ol className="mb-2 list-decimal space-y-1 pl-5 last:mb-0">
-        {children}
-      </ol>
-    ),
-    li: ({ children }) => (
-      <li className="break-words [&>ol]:mb-0 [&>p]:mb-0 [&>ul]:mb-0">
-        {children}
-      </li>
-    ),
-    strong: ({ children }) => (
-      <strong className="font-semibold">{children}</strong>
-    ),
-    em: ({ children }) => <em className="italic">{children}</em>,
-    h1: ({ children }) => (
-      <h1 className="mb-2 mt-3 break-words text-lg font-semibold first:mt-0">
-        {children}
-      </h1>
-    ),
-    h2: ({ children }) => (
-      <h2 className="mb-2 mt-3 break-words text-base font-semibold first:mt-0">
-        {children}
-      </h2>
-    ),
-    h3: ({ children }) => (
-      <h3 className="mb-1.5 mt-3 break-words text-sm font-semibold first:mt-0">
-        {children}
-      </h3>
-    ),
-    code: ({ children }) => (
-      <code className="break-words rounded bg-background/60 px-1 py-0.5 font-mono text-[0.85em]">
-        {children}
-      </code>
-    ),
-    pre: ({ children }) => (
-      <pre className="mb-3 overflow-x-auto rounded-md bg-background/60 p-3 text-xs last:mb-0 [&>code]:bg-transparent [&>code]:p-0">
-        {children}
-      </pre>
-    ),
-    blockquote: ({ children }) => (
-      <blockquote className="mb-2 border-l-2 border-border pl-3 italic text-muted-foreground last:mb-0 [&>p]:mb-0">
-        {children}
-      </blockquote>
-    ),
-    table: ({ children }) => (
-      <div className="mb-3 overflow-x-auto last:mb-0">
-        <table className="w-full border-collapse text-left text-xs">
-          {children}
-        </table>
-      </div>
-    ),
-    th: ({ children }) => (
-      <th className="border border-border px-2 py-1 font-semibold">
-        {children}
-      </th>
-    ),
-    td: ({ children }) => (
-      <td className="border border-border px-2 py-1 align-top">{children}</td>
-    ),
-    hr: () => <hr className="my-3 border-border" />,
-    a: ({ href, children }) => (
-      <MarkdownLink
-        href={href}
-        knownPages={knownPages}
-        onOpenPage={onOpenPage}
-      >
-        {children}
-      </MarkdownLink>
-    ),
-  };
+/** Never create an `<img>` (or fetch anything): show the alt text only. */
+function MarkdownImage({ alt }: { alt?: string }) {
+  return alt ? <>{alt}</> : null;
 }
+
+function MarkdownParagraph({ children }: { children?: ReactNode }) {
+  return (
+    <p className="mb-2 break-words whitespace-pre-wrap last:mb-0">
+      {children}
+    </p>
+  );
+}
+
+function MarkdownUnorderedList({ children }: { children?: ReactNode }) {
+  return (
+    <ul className="mb-2 list-disc space-y-1 pl-5 last:mb-0">{children}</ul>
+  );
+}
+
+function MarkdownOrderedList({ children }: { children?: ReactNode }) {
+  return (
+    <ol className="mb-2 list-decimal space-y-1 pl-5 last:mb-0">
+      {children}
+    </ol>
+  );
+}
+
+function MarkdownListItem({ children }: { children?: ReactNode }) {
+  return (
+    <li className="break-words [&>ol]:mb-0 [&>p]:mb-0 [&>ul]:mb-0">
+      {children}
+    </li>
+  );
+}
+
+function MarkdownStrong({ children }: { children?: ReactNode }) {
+  return <strong className="font-semibold">{children}</strong>;
+}
+
+function MarkdownEmphasis({ children }: { children?: ReactNode }) {
+  return <em className="italic">{children}</em>;
+}
+
+function MarkdownH1({ children }: { children?: ReactNode }) {
+  return (
+    <h1 className="mb-2 mt-3 break-words text-lg font-semibold first:mt-0">
+      {children}
+    </h1>
+  );
+}
+
+function MarkdownH2({ children }: { children?: ReactNode }) {
+  return (
+    <h2 className="mb-2 mt-3 break-words text-base font-semibold first:mt-0">
+      {children}
+    </h2>
+  );
+}
+
+function MarkdownH3({ children }: { children?: ReactNode }) {
+  return (
+    <h3 className="mb-1.5 mt-3 break-words text-sm font-semibold first:mt-0">
+      {children}
+    </h3>
+  );
+}
+
+function MarkdownCode({ children }: { children?: ReactNode }) {
+  return (
+    <code className="break-words rounded bg-background/60 px-1 py-0.5 font-mono text-[0.85em]">
+      {children}
+    </code>
+  );
+}
+
+function MarkdownPre({ children }: { children?: ReactNode }) {
+  return (
+    <pre className="mb-3 overflow-x-auto rounded-md bg-background/60 p-3 text-xs last:mb-0 [&>code]:bg-transparent [&>code]:p-0">
+      {children}
+    </pre>
+  );
+}
+
+function MarkdownBlockquote({ children }: { children?: ReactNode }) {
+  return (
+    <blockquote className="mb-2 border-l-2 border-border pl-3 italic text-muted-foreground last:mb-0 [&>p]:mb-0">
+      {children}
+    </blockquote>
+  );
+}
+
+function MarkdownTable({ children }: { children?: ReactNode }) {
+  return (
+    <div className="mb-3 overflow-x-auto last:mb-0">
+      <table className="w-full border-collapse text-left text-xs">
+        {children}
+      </table>
+    </div>
+  );
+}
+
+function MarkdownTableHeader({ children }: { children?: ReactNode }) {
+  return (
+    <th className="border border-border px-2 py-1 font-semibold">{children}</th>
+  );
+}
+
+function MarkdownTableCell({ children }: { children?: ReactNode }) {
+  return (
+    <td className="border border-border px-2 py-1 align-top">{children}</td>
+  );
+}
+
+function MarkdownHr() {
+  return <hr className="my-3 border-border" />;
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  p: MarkdownParagraph,
+  ul: MarkdownUnorderedList,
+  ol: MarkdownOrderedList,
+  li: MarkdownListItem,
+  strong: MarkdownStrong,
+  em: MarkdownEmphasis,
+  h1: MarkdownH1,
+  h2: MarkdownH2,
+  h3: MarkdownH3,
+  code: MarkdownCode,
+  pre: MarkdownPre,
+  blockquote: MarkdownBlockquote,
+  table: MarkdownTable,
+  th: MarkdownTableHeader,
+  td: MarkdownTableCell,
+  hr: MarkdownHr,
+  a: MarkdownLink,
+  img: MarkdownImage,
+};
 
 /**
  * Renders one chat message. Assistant `text` parts render as GFM Markdown with
@@ -232,7 +308,7 @@ export function ChatMessage({
   const isUser = message.role === 'user';
   const sources = collectSources(message.parts);
   const knownPages = new Set(sources.map((source) => source.page));
-  const components = createMarkdownComponents(knownPages, onOpenPage);
+  const citationContext: CitationContextValue = { knownPages, onOpenPage };
   const textParts = message.parts.filter(
     (part): part is Extract<RagUIMessage['parts'][number], { type: 'text' }> =>
       part.type === 'text',
@@ -249,22 +325,26 @@ export function ChatMessage({
           isUser ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground',
         )}
       >
-        {textParts.map((part, index) =>
-          isUser ? (
-            <p key={index} className="whitespace-pre-wrap break-words">
-              {part.text}
-            </p>
-          ) : (
-            <ReactMarkdown
-              key={index}
-              remarkPlugins={REMARK_PLUGINS}
-              urlTransform={transformMarkdownUrl}
-              components={components}
-            >
-              {linkifyCitations(part.text, knownPages)}
-            </ReactMarkdown>
-          ),
-        )}
+        {isUser
+          ? textParts.map((part, index) => (
+              <p key={index} className="whitespace-pre-wrap break-words">
+                {part.text}
+              </p>
+            ))
+          : (
+              <CitationContext.Provider value={citationContext}>
+                {textParts.map((part, index) => (
+                  <ReactMarkdown
+                    key={index}
+                    remarkPlugins={REMARK_PLUGINS}
+                    urlTransform={transformMarkdownUrl}
+                    components={MARKDOWN_COMPONENTS}
+                  >
+                    {linkifyCitations(part.text, knownPages)}
+                  </ReactMarkdown>
+                ))}
+              </CitationContext.Provider>
+            )}
         {!isUser ? (
           <SourceCitation sources={sources} onOpenPage={onOpenPage ?? noop} />
         ) : null}

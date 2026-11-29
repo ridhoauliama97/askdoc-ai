@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RagSource, RagUIMessage } from '@/lib/types';
 import { ChatMessage } from './chat-message';
 
@@ -23,6 +23,10 @@ function withSources(text: string, sources: RagSource[]): RagUIMessage['parts'] 
     { type: 'text', text },
   ];
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('ChatMessage citation markers', () => {
   it('renders [Halaman N] markers in text as clickable buttons', () => {
@@ -216,6 +220,78 @@ describe('ChatMessage Markdown rendering', () => {
     expect(link).toHaveAttribute('href', 'https://example.com/docs');
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('renders markdown images as alt text without creating img elements or fetching', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const { container } = render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources(
+            '![gambar eksternal](https://attacker.example/pixel.png)\n\n![gambar data](data:image/png;base64,iVBORw0KGgo=)',
+            [source()],
+          ),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelectorAll('img')).toHaveLength(0);
+    expect(container.querySelector('[src]')).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('gambar eksternal')).toBeInTheDocument();
+    expect(screen.getByText('gambar data')).toBeInTheDocument();
+  });
+
+  it('does not remount the Markdown subtree when re-rendering with the same props', () => {
+    const message = assistantMessage(withSources('Cuti empat hari.', [source()]));
+    const onOpenPage = vi.fn();
+    const { container, rerender } = render(
+      <ChatMessage message={message} onOpenPage={onOpenPage} />,
+    );
+    const paragraph = container.querySelector('p');
+
+    expect(paragraph).not.toBeNull();
+
+    rerender(<ChatMessage message={message} onOpenPage={onOpenPage} />);
+
+    expect(container.querySelector('p')).toBe(paragraph);
+  });
+
+  it.each([
+    ['nol', 'citation:0'],
+    ['besar', 'citation:9007199254740993'],
+  ])('does not pass through malformed %s citation URLs', (label, url) => {
+    const { container } = render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources(`[${label}](${url})`, [source()]),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('[href^="citation:"]')).toBeNull();
+    expect(
+      screen.queryByRole('link', { name: label }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(label)).toBeInTheDocument();
+  });
+
+  it('blocks javascript: links', () => {
+    const { container } = render(
+      <ChatMessage
+        message={assistantMessage(
+          withSources('[klik](javascript:alert(1))', [source()]),
+        )}
+        onOpenPage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'klik' })).not.toBeInTheDocument();
+    expect(screen.getByText('klik')).toBeInTheDocument();
   });
 
   it('renders inline code, fenced code, blockquotes, and GFM tables', () => {
